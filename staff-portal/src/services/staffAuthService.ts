@@ -67,6 +67,7 @@ export function normalizeStaffProfile(
 
   const rawMaxChats = Number(
     raw?.maxChats ??
+    raw?.profile?.maxChats ??
     raw?.max_chats ??
     STAFF_CONFIG.defaultMaxChats
   );
@@ -78,6 +79,7 @@ export function normalizeStaffProfile(
 
   const rawActiveChats = Number(
     raw?.activeChats ??
+    raw?.profile?.activeChats ??
     raw?.activeChatsCount ??
     raw?.active_chats ??
     raw?.active_chats_count ??
@@ -101,7 +103,7 @@ export function normalizeStaffProfile(
 
     role: String(raw?.role || 'STAFF'),
 
-    department: String(raw?.department || 'SUPPORT'),
+    department: String(raw?.department || raw?.profile?.department || 'SUPPORT'),
 
     specialization:
       raw?.specialization ??
@@ -114,7 +116,7 @@ export function normalizeStaffProfile(
       undefined,
 
     availability: normalizeAvailability(
-      raw?.availability ?? raw?.staffProfile?.availability
+      raw?.availability ?? raw?.profile?.availability ?? raw?.staffProfile?.availability
     ),
 
     maxChats,

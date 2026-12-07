@@ -164,6 +164,29 @@ export const StaffAuthProvider: React.FC<{
     };
   }, [staff?.id]);
 
+  // Availability, active chats and capacity are authoritative on the backend (GET /api/staff/availability).
+  useEffect(() => {
+    if (!verifiedStaff?.id) return;
+    let active = true;
+    staffPortalService.getAvailability().then((res) => {
+      if (!active || !res.success || !res.data) return;
+      const { availability, activeChatsCount, maxChats } = res.data;
+      setVerifiedStaff((prev) =>
+        prev && prev.id === verifiedStaff.id
+          ? {
+              ...prev,
+              availability,
+              activeChatsCount: activeChatsCount ?? prev.activeChatsCount,
+              maxChats: maxChats ?? prev.maxChats,
+            }
+          : prev
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [verifiedStaff?.id]);
+
   // Listen for 401 session expiration from any authenticated Staff API call
   useEffect(() => {
     return onStaffUnauthorized((reason) => {

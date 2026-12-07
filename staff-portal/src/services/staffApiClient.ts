@@ -112,6 +112,8 @@ export async function staffApiRequest<T = unknown>(
   }
 
   headers.set('Accept', 'application/json');
+  // Tells shared support routes which session (customer vs staff) this portal is acting as.
+  headers.set('X-WhalesVault-Portal', 'staff');
 
   try {
     /**

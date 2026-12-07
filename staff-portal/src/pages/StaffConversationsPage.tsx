@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   ArrowLeft,
   MessageSquare,
@@ -35,6 +35,8 @@ import {
 } from '../types/staff.types';
 import { staffPortalService } from '../services/staffPortalService';
 import { staffAblyService } from '../services/staffAblyService';
+import { staffCallManager } from '../services/staffCallService';
+import { applyReceipts, formatClock, mergeMessages, voiceFileName } from '@/src/services/supportNormalizers';
 import { CannedResponsesMenu } from '@/src/components/support/CannedResponsesMenu';
 import { StaffInboxPanel } from '../components/StaffInboxPanel';
 import { StaffCustomerDetailsPanel } from '../components/StaffCustomerDetailsPanel';
@@ -53,6 +55,8 @@ interface StaffConversationsPageProps {
   selectedConversationId: string;
   onSelectConversation: (convId: string) => void;
   onUpdateConversation: (updated: StaffConversation) => void;
+  /** Functional patch (preferred): safe for concurrent realtime events from several customers. */
+  onPatchConversation: (id: string, patch: (c: StaffConversation) => StaffConversation) => void;
   onUpdateTicketStatus?: (ticketId: string, status: TicketStatus) => Promise<void>;
   onOpenTicketView?: (ticketId: string) => void;
   isLoadingData: boolean;
@@ -70,6 +74,7 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
   selectedConversationId,
   onSelectConversation,
   onUpdateConversation,
+  onPatchConversation,
   onUpdateTicketStatus,
   onOpenTicketView,
   isLoadingData,
@@ -122,24 +127,14 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
   const [uploadingFile, setUploadingFile] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [callState, setCallState] = useState<{
-    open: boolean;
-    mode: 'audio' | 'video';
-    status: string;
-    detail: string;
-  } | null>(null);
-
   // Realtime presence & typing telemetry
-  const [isCustomerTyping, setIsCustomerTyping] = useState(false);
-  const [customerPresentOnline, setCustomerPresentOnline] = useState<boolean | null>(
-    null
-  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordedSecondsRef = useRef(0);
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -187,13 +182,6 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
     };
   }, []);
 
-  // Scroll messages list to latest message cleanly
-  useEffect(() => {
-    if (centralTab === 'chat') {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
-  }, [activeConv?.id, activeConv?.messages.length, centralTab, isCustomerTyping]);
-
   // Query backend message search when searching within a conversation
   useEffect(() => {
     const q = msgSearchQuery.trim();
@@ -222,88 +210,159 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
     };
   }, [msgSearchOpen, msgSearchQuery, activeConv?.id]);
 
-  // Subscribe to Ably channel events & presence for active conversation
+  // ---------------------------------------------------------------------------
+  // Live plumbing for EVERY open assigned conversation (customers handled independently).
+  // Handlers only use functional patches, so concurrent events cannot overwrite each other.
+  // ---------------------------------------------------------------------------
+  const [typingByConv, setTypingByConv] = useState<Record<string, boolean>>({});
+  const [onlineByConv, setOnlineByConv] = useState<Record<string, boolean>>({});
+  const [roomStateByConv, setRoomStateByConv] = useState<Record<string, string>>({});
+  const ackedRef = useRef<Set<string>>(new Set());
+  const typingExpiryRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const activeIdRef = useRef('');
+  activeIdRef.current = activeConv?.id || '';
+
+  const patch = onPatchConversation;
+
+  const upsert = useCallback(
+    (convId: string, incoming: StaffChatMessage[], dropTemp?: string) => {
+      patch(convId, (c) => {
+        const base = dropTemp ? c.messages.filter((m) => m.id !== dropTemp) : c.messages;
+        const messages = mergeMessages(base, incoming) as StaffChatMessage[];
+        const last = [...messages].reverse().find((m) => !m.deletedAt);
+        return {
+          ...c,
+          messages,
+          lastMessage: last ? last.text || last.attachment?.name || (last.voiceNote ? 'Voice note' : c.lastMessage) : c.lastMessage,
+          lastMessageTimestamp: last?.timestamp || c.lastMessageTimestamp,
+        };
+      });
+    },
+    [patch]
+  );
+
+  // Acknowledge the customer's messages (never our own). Read only for the visible, focused thread.
+  const acknowledge = useCallback(
+    (convId: string, msgs: StaffChatMessage[]) => {
+      const readNow = convId === activeIdRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible');
+      const tag = readNow ? 'r' : 'd';
+      const ids = msgs
+        .filter((m) => m.senderId && m.senderId !== staff.id && m.sender === 'customer' && !m.deletedAt && !ackedRef.current.has(`${tag}:${m.id}`) && !(tag === 'd' && ackedRef.current.has(`r:${m.id}`)))
+        .map((m) => m.id);
+      if (!ids.length) return;
+      ids.forEach((id) => ackedRef.current.add(`${tag}:${id}`));
+      void staffPortalService.sendReceipts(convId, readNow ? 'read' : 'delivered', ids).then((res) => {
+        if (!res.success) ids.forEach((id) => ackedRef.current.delete(`${tag}:${id}`));
+      });
+    },
+    [staff.id]
+  );
+
+  const loadHistory = useCallback(
+    async (convId: string) => {
+      const res = await staffPortalService.getMessages(convId, staff.id);
+      if (!res.success || !res.data) return;
+      const data = res.data;
+      patch(convId, (c) => ({ ...c, messages: mergeMessages(c.messages, data) as StaffChatMessage[], historyLoaded: true }));
+      acknowledge(convId, data);
+    },
+    [staff.id, patch, acknowledge]
+  );
+
+  const openIdsKey = conversations
+    .filter((c) => c.status !== 'resolved')
+    .map((c) => c.id)
+    .sort()
+    .join('|');
+
   useEffect(() => {
-    if (!activeConv?.id) {
-      setIsCustomerTyping(false);
-      setCustomerPresentOnline(null);
-      return;
-    }
+    const ids = openIdsKey ? openIdsKey.split('|') : [];
+    staffAblyService.watchConversations(
+      ids,
+      { id: staff.id, name: staff.name, availability: staff.availability },
+      (convId) => ({
+        onMessageNew: (incoming) => {
+          upsert(convId, [incoming]);
+          if (incoming.sender === 'customer') {
+            setTypingByConv((p) => ({ ...p, [convId]: false }));
+            acknowledge(convId, [incoming]);
+            if (convId !== activeIdRef.current) {
+              patch(convId, (c) => ({ ...c, unreadCount: c.unreadCount + 1 }));
+            }
+          }
+        },
+        onTyping: (_userId, typing) => {
+          setTypingByConv((p) => ({ ...p, [convId]: typing }));
+          clearTimeout(typingExpiryRef.current[convId]);
+          if (typing) {
+            typingExpiryRef.current[convId] = setTimeout(
+              () => setTypingByConv((p) => ({ ...p, [convId]: false })),
+              6000
+            );
+          }
+        },
+        onReceipt: (payload) => {
+          patch(convId, (c) => ({ ...c, messages: applyReceipts(c.messages, payload.receipts, staff.id) as StaffChatMessage[] }));
+        },
+        onPresence: (members) => {
+          setOnlineByConv((p) => ({ ...p, [convId]: members.some((m) => m.clientId !== staff.id) }));
+        },
+        onEvent: (name) => {
+          if (name === 'conversation:closed') {
+            patch(convId, (c) => ({ ...c, status: 'resolved', closedAt: c.closedAt || new Date().toISOString() }));
+          }
+        },
+        onState: (state) => setRoomStateByConv((p) => (p[convId] === state ? p : { ...p, [convId]: state })),
+        onResync: () => void loadHistory(convId),
+      })
+    );
+  }, [openIdsKey, staff.id, staff.name, upsert, acknowledge, loadHistory, patch]);
 
-    const unsub = staffAblyService.subscribeConversation(activeConv.id, staff, {
-      onMessageNew: (incoming) => {
-        if (!activeConv.messages.some((m) => m.id === incoming.id)) {
-          onUpdateConversation({
-            ...activeConv,
-            messages: [...activeConv.messages, incoming],
-            lastMessage: incoming.text,
-            lastMessageTimestamp: incoming.timestamp,
-          });
-        }
-      },
-      onMessageUpdated: (partial) => {
-        onUpdateConversation({
-          ...activeConv,
-          messages: activeConv.messages.map((m) =>
-            m.id === partial.id ? { ...m, ...partial } : m
-          ),
-        });
-      },
-      onMessageDeleted: ({ id, deletedAt }) => {
-        onUpdateConversation({
-          ...activeConv,
-          messages: activeConv.messages.map((m) =>
-            m.id === id
-              ? { ...m, deletedAt: deletedAt || new Date().toISOString() }
-              : m
-          ),
-        });
-      },
-      onReaction: ({ messageId, reactions }) => {
-        onUpdateConversation({
-          ...activeConv,
-          messages: activeConv.messages.map((m) =>
-            m.id === messageId ? { ...m, reactions } : m
-          ),
-        });
-      },
-      onTyping: (userId, typing) => {
-        if (userId !== staff.id) {
-          setIsCustomerTyping(typing);
-        }
-      },
-      onReceipt: (messageId, status) => {
-        onUpdateConversation({
-          ...activeConv,
-          messages: activeConv.messages.map((m) =>
-            m.id === messageId ? { ...m, status } : m
-          ),
-        });
-      },
-      onPresence: (members) => {
-        const customerOnline = members.some(
-          (m) => m.data?.role === 'customer' || m.clientId === activeConv.customerId
-        );
-        setCustomerPresentOnline(customerOnline);
-      },
-    });
-
+  useEffect(() => {
     return () => {
-      unsub();
+      Object.values(typingExpiryRef.current).forEach(clearTimeout);
     };
-  }, [activeConv?.id, staff.id]);
+  }, []);
+
+  // Persisted history for the selected conversation (survives refresh).
+  useEffect(() => {
+    if (activeConv?.id) void loadHistory(activeConv.id);
+  }, [activeConv?.id, loadHistory]);
+
+  // Supported refresh strategy when push is unavailable for the open thread (e.g. realtime token refused).
+  const activeRoomState = activeConv ? roomStateByConv[activeConv.id] : undefined;
+  useEffect(() => {
+    if (!activeConv?.id || activeConv.status === 'resolved' || activeRoomState === 'connected') return;
+    const id = activeConv.id;
+    const timer = setInterval(() => void loadHistory(id), 5000);
+    return () => clearInterval(timer);
+  }, [activeConv?.id, activeConv?.status, activeRoomState, loadHistory]);
+
+  // Opening a thread marks it read; returning to a hidden tab does too.
+  useEffect(() => {
+    if (!activeConv) return;
+    if (activeConv.unreadCount > 0) patch(activeConv.id, (c) => ({ ...c, unreadCount: 0 }));
+    acknowledge(activeConv.id, activeConv.messages);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') acknowledge(activeConv.id, activeConv.messages);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [activeConv?.id, activeConv?.messages.length, activeConv?.unreadCount]);
+
+  const isCustomerTypingNow = activeConv ? Boolean(typingByConv[activeConv.id]) : false;
+
+  // Scroll messages list to latest message cleanly
+  useEffect(() => {
+    if (centralTab === 'chat') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeConv?.id, activeConv?.messages.length, centralTab, isCustomerTypingNow]);
 
   const handleSelectThread = async (convId: string) => {
     onSelectConversation(convId);
     setMobileView('chat');
     setSendError(null);
-    const conv = conversations.find((c) => c.id === convId);
-    if (conv && conv.unreadCount > 0) {
-      const res = await staffPortalService.markConversationRead(convId);
-      if (res.success) {
-        onUpdateConversation({ ...conv, unreadCount: 0 });
-      }
-    }
   };
 
   const setDraftForActive = (val: string) => {
@@ -315,12 +374,15 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
     setDraftForActive(val);
     if (!activeConv) return;
 
-    staffAblyService.publishTyping(activeConv.id, staff.id, staff.name, val.length > 0);
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-    if (val.length > 0) {
-      typingTimeoutRef.current = setTimeout(() => {
-        staffAblyService.publishTyping(activeConv.id, staff.id, staff.name, false);
-      }, 2500);
+    if (!isWhisperDraft) {
+      void staffAblyService.publishTyping(activeConv.id, staff.id, staff.name, val.trim().length > 0);
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      if (val.trim().length > 0) {
+        const convId = activeConv.id;
+        typingTimeoutRef.current = setTimeout(() => {
+          void staffAblyService.publishTyping(convId, staff.id, staff.name, false);
+        }, 3000);
+      }
     }
 
     const lastWord = val.split(/\s/).pop() || '';
@@ -342,40 +404,31 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
 
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!activeConv || isSending) return;
+    if (!activeConv || isSending || activeConv.status === 'resolved') return;
     const text = activeDraft.trim();
-    if (!text && !pendingAttachment) return;
+    if (!text) return;
+    const convId = activeConv.id;
+
+    // The backend has no internal-note storage; never let a whisper reach the customer.
+    if (isWhisperDraft) {
+      setSendError('Internal whisper notes are not supported by the backend yet. Nothing was sent to the customer.');
+      return;
+    }
 
     setSendError(null);
     setIsSending(true);
-    staffAblyService.publishTyping(activeConv.id, staff.id, staff.name, false);
+    void staffAblyService.publishTyping(convId, staff.id, staff.name, false);
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
     try {
-      const res = await staffPortalService.sendMessage(activeConv.id, {
-        text: text || `Attachment: ${pendingAttachment?.name}`,
-        isWhisper: isWhisperDraft,
-        attachment: pendingAttachment || undefined,
-      });
-
+      const res = await staffPortalService.sendMessage(convId, { text }, staff.id);
       if (res.success && res.data) {
-        const sentMsg = res.data;
-        onUpdateConversation({
-          ...activeConv,
-          messages: [...activeConv.messages, sentMsg],
-          lastMessage: sentMsg.isWhisper ? activeConv.lastMessage : sentMsg.text,
-          lastMessageTimestamp: sentMsg.isWhisper
-            ? activeConv.lastMessageTimestamp
-            : sentMsg.timestamp,
-          unreadCount: 0,
-        });
-        setDraftForActive('');
-        setPendingAttachment(null);
+        // Persisted by Express; the Ably echo of the same id is merged away.
+        upsert(convId, [res.data]);
+        setDraftsByConv((prev) => ({ ...prev, [convId]: '' }));
         setShowCannedMenu(false);
       } else {
-        setSendError(
-          res.error?.message ||
-            'Message could not be sent to backend (`POST /api/staff/conversations/:id/messages`). Your draft was preserved.'
-        );
+        setSendError(res.error?.message || 'Message could not be sent. Your draft was preserved.');
       }
     } finally {
       setIsSending(false);
@@ -438,111 +491,104 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
     }
   };
 
-  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeConv) return;
+  // Files and voice notes: POST /api/support/conversations/:id/attachments (field `file`).
+  const sendFile = async (convId: string, file: File | Blob, fileName: string) => {
     setUploadingFile(true);
     setSendError(null);
     try {
-      const res = await staffPortalService.uploadAttachment(activeConv.id, file);
-      if (res.success && res.data) {
-        setPendingAttachment(res.data);
-      } else {
-        setSendError(
-          res.error?.message ||
-            'Attachment upload endpoint (`POST /api/staff/attachments`) is not active.'
-        );
-      }
+      const res = await staffPortalService.uploadAttachment(convId, file, fileName, staff.id);
+      if (res.success && res.data) upsert(convId, [res.data]);
+      else setSendError(res.error?.message || 'Attachment could not be sent.');
     } finally {
       setUploadingFile(false);
-      e.target.value = '';
     }
   };
 
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeConv || activeConv.status === 'resolved') return;
+    if (file.size > 10 * 1024 * 1024) {
+      setSendError('Files must be 10 MB or smaller.');
+      return;
+    }
+    await sendFile(activeConv.id, file, file.name);
+  };
+
   const handleToggleVoiceNote = async () => {
-    if (!activeConv) return;
+    if (!activeConv || activeConv.status === 'resolved') return;
+    const convId = activeConv.id;
     if (!isRecording) {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         setSendError('Microphone capture is not supported in this browser.');
         return;
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
+        const preferred = ['audio/webm', 'audio/ogg', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
+        const recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
         audioChunksRef.current = [];
         recorder.ondataavailable = (ev) => {
           if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
         };
+        recorder.onstop = () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const mime = (recorder.mimeType || preferred || 'audio/webm').split(';')[0];
+          const blob = new Blob(audioChunksRef.current, { type: mime });
+          audioChunksRef.current = [];
+          const seconds = recordedSecondsRef.current;
+          if (seconds < 1 || blob.size === 0) return;
+          void sendFile(convId, blob, voiceFileName(seconds, mime));
+        };
         recorder.start();
         mediaRecorderRef.current = recorder;
+        recordedSecondsRef.current = 0;
         setRecordingSeconds(0);
         setIsRecording(true);
         recordingTimerRef.current = setInterval(() => {
-          setRecordingSeconds((s) => s + 1);
+          recordedSecondsRef.current += 1;
+          setRecordingSeconds(recordedSecondsRef.current);
         }, 1000);
       } catch {
         setSendError('Microphone permission denied or unavailable.');
       }
     } else {
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
-      const duration = Math.max(recordingSeconds, 1);
       setIsRecording(false);
-      const recorder = mediaRecorderRef.current;
-      if (recorder) {
-        recorder.onstop = async () => {
-          const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-          recorder.stream.getTracks().forEach((t) => t.stop());
-          const uploadRes = await staffPortalService.uploadVoiceNote(
-            activeConv.id,
-            blob,
-            duration
-          );
-          if (uploadRes.success && uploadRes.data) {
-            await staffPortalService.sendMessage(activeConv.id, {
-              text: `Voice note (${duration}s)`,
-              voiceNote: uploadRes.data,
-            });
-          } else {
-            setSendError(
-              uploadRes.error?.message ||
-                'Voice note endpoint (`POST /api/staff/voice-notes`) is not active.'
-            );
-          }
-        };
-        recorder.stop();
-      }
+      mediaRecorderRef.current?.stop();
     }
   };
 
-  const handleInitiateCall = async (mode: 'audio' | 'video') => {
-    if (!activeConv) return;
-    setCallState({
-      open: true,
-      mode,
-      status: 'Initializing signaling...',
-      detail: 'Requesting staff call session from backend...',
-    });
+  const handleOpenAttachment = async (attachmentId?: string) => {
+    if (!attachmentId) return;
+    const res = await staffPortalService.getAttachmentUrl(attachmentId);
+    if (res.success && res.data) window.open(res.data.url, '_blank', 'noopener,noreferrer');
+    else setSendError(res.error?.message || 'Attachment is unavailable.');
+  };
 
-    const res = await staffPortalService.initiateCallSession(activeConv.id, mode);
-    if (res.success && res.data) {
-      setCallState({
-        open: true,
-        mode,
-        status: res.data.status,
-        detail:
-          res.data.providerNote ||
-          `Signaling session ${res.data.id} ready for ${activeConv.customerName}.`,
-      });
+  // Closing keeps the history and frees one of this staff member's chat slots (backend-side).
+  const handleCloseSession = async () => {
+    if (!activeConv || activeConv.status === 'resolved') return;
+    if (typeof window !== 'undefined' && !window.confirm('Close this conversation? History stays available.')) return;
+    const convId = activeConv.id;
+    const res = await staffPortalService.closeConversation(convId);
+    if (res.success) {
+      patch(convId, (c) => ({ ...c, status: 'resolved', closedAt: new Date().toISOString() }));
     } else {
-      setCallState({
-        open: true,
-        mode,
-        status: 'signaling_unavailable',
-        detail:
-          res.error?.message ||
-          'WebRTC call signaling (`POST /api/staff/calls/session`) is integration-ready and awaiting backend signaling server.',
-      });
+      setSendError(res.error?.message || 'Could not close the conversation.');
     }
+  };
+
+  // Real WebRTC call, signaled through Express + Ably (see callService). The customer's device rings
+  // wherever they are in the app; mute/camera/hang-up live in the shared CallOverlay.
+  const handleInitiateCall = async (mode: 'audio' | 'video') => {
+    if (!activeConv || activeConv.status === 'resolved') return;
+    setSendError(null);
+    await staffCallManager.startCall(
+      activeConv.id,
+      mode === 'video' ? 'VIDEO' : 'AUDIO',
+      activeConv.customerName
+    );
   };
 
   const qMsg = msgSearchQuery.trim().toLowerCase();
@@ -643,12 +689,12 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
                       </h2>
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
-                          customerPresentOnline ?? activeConv.customerOnline
+                          (onlineByConv[activeConv.id] ?? activeConv.customerOnline)
                             ? 'bg-emerald-500'
                             : 'bg-neutral-600'
                         }`}
                         title={
-                          customerPresentOnline ?? activeConv.customerOnline
+                          (onlineByConv[activeConv.id] ?? activeConv.customerOnline)
                             ? 'Customer online in room'
                             : 'Customer offline'
                         }
@@ -968,15 +1014,25 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
                               </div>
                             ) : (
                               <>
-                                <p className="whitespace-pre-line">{msg.text}</p>
+                                {msg.text && <p className="whitespace-pre-line">{msg.text}</p>}
                                 {msg.attachment && (
-                                  <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-black/20 text-[11px] font-mono">
+                                  <div
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => handleOpenAttachment(msg.attachment?.id)}
+                                    className="mt-2 px-2.5 py-1.5 rounded-lg bg-black/20 text-[11px] font-mono cursor-pointer underline"
+                                  >
                                     📎 {msg.attachment.name} ({msg.attachment.size})
                                   </div>
                                 )}
                                 {msg.voiceNote && (
-                                  <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-black/20 text-[11px] font-mono">
-                                    🎙 Voice Note ({msg.voiceNote.durationSeconds}s)
+                                  <div
+                                    role="button"
+                                    tabIndex={0}
+                                    onClick={() => handleOpenAttachment(msg.voiceNote?.attachmentId)}
+                                    className="mt-2 px-2.5 py-1.5 rounded-lg bg-black/20 text-[11px] font-mono cursor-pointer underline"
+                                  >
+                                    🎙 Voice Note{msg.voiceNote.durationSeconds ? ` (${msg.voiceNote.durationSeconds}s)` : ''}
                                   </div>
                                 )}
                               </>
@@ -1070,7 +1126,7 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
                     })
                   )}
 
-                  {isCustomerTyping && (
+                  {isCustomerTypingNow && (
                     <div className="text-[11px] font-mono text-emerald-400 px-1">
                       {activeConv.customerName} is typing...
                     </div>
@@ -1251,7 +1307,7 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
                       <button
                         type="submit"
                         disabled={
-                          isSending || (!activeDraft.trim() && !pendingAttachment)
+                          isSending || !activeDraft.trim() || activeConv.status === 'resolved'
                         }
                         className={`h-10 px-3.5 rounded-xl font-semibold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40 ${
                           isWhisperDraft
@@ -1286,16 +1342,12 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
           isOpen={detailsOpen}
           onClose={() => setDetailsOpen(false)}
           onUpdateConversationStatus={async (st) => {
-            const res = await staffPortalService.updateConversation(activeConv.id, {
-              status: st,
-            });
-            if (res.success) {
-              onUpdateConversation({ ...activeConv, status: st });
-            } else {
-              setSendError(
-                res.error?.message || 'Unable to update conversation status.'
-              );
+            if (st === 'resolved') {
+              await handleCloseSession();
+              return;
             }
+            // The backend only supports closing a conversation; do not pretend other states persist.
+            setSendError('Only closing a conversation is supported by the backend. Status was not changed.');
           }}
           onSaveInternalNotes={async (notes) => {
             const res = await staffPortalService.updateConversation(activeConv.id, {
@@ -1313,53 +1365,6 @@ export const StaffConversationsPage: React.FC<StaffConversationsPageProps> = ({
         />
       )}
 
-      {/* Call Signaling Readiness Modal */}
-      {callState?.open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
-          <div
-            className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 shadow-2xl ${
-              isLight
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-neutral-900 border-neutral-800 text-neutral-100'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                {callState.mode === 'video' ? (
-                  <Video className="w-4 h-4 text-emerald-500" />
-                ) : (
-                  <Phone className="w-4 h-4 text-emerald-500" />
-                )}
-                <span>
-                  {callState.mode === 'video' ? 'Video Call' : 'Voice Call'} Signaling
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCallState(null)}
-                className="p-1 text-neutral-400 hover:text-neutral-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="text-xs font-mono text-amber-400">
-              Status: {callState.status}
-            </div>
-            <p className="text-xs text-neutral-400 leading-relaxed">
-              {callState.detail}
-            </p>
-
-            <button
-              type="button"
-              onClick={() => setCallState(null)}
-              className="w-full py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-100 cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

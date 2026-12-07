@@ -164,8 +164,8 @@ export const AiChatWorkspace: React.FC<AiChatWorkspaceProps> = ({
       setInputValue('');
     } else if (res.error) {
       setErrorState({
-        code: res.error.code,
-        message: res.error.message
+        code: (res.error as { code?: string; message?: string }).code || 'AI_ERROR',
+        message: (res.error as { code?: string; message?: string }).message || 'AI request failed.'
       });
     }
   };
@@ -253,8 +253,8 @@ export const AiChatWorkspace: React.FC<AiChatWorkspaceProps> = ({
       });
       if (!createRes.success || !createRes.data) {
         setErrorState({
-          code: createRes.error?.code || 'CREATE_FAILED',
-          message: createRes.error?.message || 'Unable to initialize AI conversation.',
+          code: (createRes.error as { code?: string; message?: string } | undefined)?.code || 'CREATE_FAILED',
+          message: (createRes.error as { code?: string; message?: string } | undefined)?.message || 'Unable to initialize AI conversation.',
           failedPrompt: trimmed
         });
         return;
@@ -376,9 +376,9 @@ export const AiChatWorkspace: React.FC<AiChatWorkspaceProps> = ({
           )
         );
         setErrorState({
-          code: res.error?.code || 'AI_GATEWAY_UNAVAILABLE',
+          code: (res.error as { code?: string; message?: string } | undefined)?.code || 'AI_GATEWAY_UNAVAILABLE',
           message:
-            res.error?.message ||
+            (res.error as { code?: string; message?: string } | undefined)?.message ||
             'Backend AI service returned an error. Ensure POST /api/ai/conversations/:id/messages is active.',
           failedPrompt: trimmed
         });

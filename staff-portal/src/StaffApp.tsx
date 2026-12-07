@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, ShieldCheck } from 'lucide-react';
-import { STAFF_CONFIG } from './config/staffConfig';
 import { StaffAuthProvider, useStaffAuth } from './context/StaffAuthContext';
 import { StaffPortalLayout } from './layouts/StaffPortalLayout';
 import { StaffSignInPage } from './pages/StaffSignInPage';
@@ -11,7 +10,11 @@ import { StaffTicketsPage } from './pages/StaffTicketsPage';
 import { StaffAvailabilityPage } from './pages/StaffAvailabilityPage';
 import { StaffSettingsPage } from './pages/StaffSettingsPage';
 import { staffPortalService } from './services/staffPortalService';
-import { staffAblyService } from './services/staffAblyService';
+import { mergeMessages } from '@/src/services/supportNormalizers';
+import { createInboxRealtime } from '@/src/services/ablyService';
+import { CallOverlay } from '@/src/components/support/CallOverlay';
+import { staffCallManager, setStaffPeerNameResolver } from './services/staffCallService';
+import { STAFF_CONFIG } from './config/staffConfig';
 import {
   CannedResponse,
   CustomerProfile,
@@ -125,10 +128,41 @@ const StaffPortalShell: React.FC<{
 
   // Fetch scoped conversations, tickets, overview, and canned responses.
   // Automatically uses live Express endpoints whenever available; dev-only fallback flags preview mode.
-  const loadDeskData = useCallback(async () => {
+  const selectedConversationIdRef = useRef('');
+  selectedConversationIdRef.current = selectedConversationId;
+
+  // Fetched lists only carry each conversation's last message: merge, never replace,
+  // so loaded history, subjects and unread badges survive a refresh.
+  const mergeConversations = useCallback((fetched: StaffConversation[]) => {
+    setConversations((prev) => {
+      const known = new Map(prev.map((c) => [c.id, c]));
+      return fetched.map((next) => {
+        const old = known.get(next.id);
+        if (!old) return next;
+        const lastNew = next.messages[next.messages.length - 1];
+        const isNewFromCustomer = Boolean(
+          lastNew && lastNew.sender === 'customer' && !old.messages.some((m) => m.id === lastNew.id)
+        );
+        const viewing = selectedConversationIdRef.current === next.id;
+        void isNewFromCustomer;
+        return {
+          ...old,
+          ...next,
+          subject: old.subject,
+          messages: mergeMessages(old.messages, next.messages) as StaffConversation['messages'],
+          historyLoaded: old.historyLoaded,
+          // Server-side unread (receipt based); the open thread is always read.
+          unreadCount: viewing ? 0 : next.unreadCount,
+        };
+      });
+    });
+  }, []);
+
+  const loadDeskData = useCallback(async (opts?: { silent?: boolean }) => {
     if (!staff) return;
-    setIsLoadingData(true);
-    setDataError(null);
+    const silent = opts?.silent === true;
+    if (!silent) setIsLoadingData(true);
+    if (!silent) setDataError(null);
 
     try {
       const [convRes, ticketRes, overviewRes, cannedRes] = await Promise.all([
@@ -143,7 +177,7 @@ const StaffPortalShell: React.FC<{
       let firstReason: string | undefined;
 
       if (convRes.success && convRes.data) {
-        setConversations(convRes.data.conversations);
+        mergeConversations(convRes.data.conversations);
         setCustomers(convRes.data.customers || {});
         if (convRes.data.conversations.length > 0) {
           setSelectedConversationId((prev) =>
@@ -193,13 +227,13 @@ const StaffPortalShell: React.FC<{
       setPreviewFallbackSources(fallbackSources);
       setPreviewFallbackReason(firstReason);
 
-      if (errors.length > 0) {
+      if (errors.length > 0 && !silent) {
         setDataError(errors[0]);
       }
     } finally {
-      setIsLoadingData(false);
+      if (!silent) setIsLoadingData(false);
     }
-  }, [staff?.id, syncActiveChatsCount]);
+  }, [staff?.id, syncActiveChatsCount, mergeConversations]);
 
   useEffect(() => {
     if (staff) {
@@ -216,30 +250,44 @@ const StaffPortalShell: React.FC<{
     }
   }, [staff?.id, loadDeskData]);
 
-  // Listen for live Ably staff assignment & ticket notifications
+  // The backend has no global staff-assignment channel, so new assignments, closures and
+  // capacity changes are picked up by refreshing GET /api/staff/conversations periodically.
   useEffect(() => {
-    if (!staff) return;
-    const unsubAssign = staffAblyService.onStaffAssignment(() => {
-      loadDeskData();
-    });
-    const unsubTicket = staffAblyService.onStaffTicketEvent((partial) => {
-      setTickets((prev) => {
-        const exists = prev.some((t) => t.id === partial.id);
-        if (!exists) {
-          loadDeskData();
-          return prev;
-        }
-        return prev.map((t) =>
-          t.id === partial.id ? ({ ...t, ...partial } as StaffTicket) : t
-        );
-      });
-    });
+    if (!staff || isPreviewMode) return;
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadDeskData({ silent: true });
+      }
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [staff?.id, isPreviewMode, loadDeskData]);
 
-    return () => {
-      unsubAssign();
-      unsubTicket();
-    };
-  }, [staff?.id, loadDeskData]);
+  // Private realtime inbox (token scope=inbox): new assignments, closures, messages in chats that are
+  // not open, and incoming calls arrive instantly, with no manual refresh.
+  const conversationsRef = useRef<StaffConversation[]>([]);
+  conversationsRef.current = conversations;
+  useEffect(() => {
+    if (!staff?.id || isPreviewMode) return;
+    staffCallManager.setSelf(staff.id);
+    setStaffPeerNameResolver(
+      (id) => conversationsRef.current.find((c) => c.id === id)?.customerName || 'Client'
+    );
+    const inbox = createInboxRealtime({
+      userId: staff.id,
+      tokenUrl: `${STAFF_CONFIG.apiBaseUrl}${STAFF_CONFIG.endpoints.ably.token}`,
+      portal: 'staff',
+      onEvent: (name, data) => {
+        if (name.startsWith('call:')) {
+          staffCallManager.handleInboxEvent(name, data);
+          return;
+        }
+        void loadDeskData({ silent: true });
+      },
+      onResync: () => void loadDeskData({ silent: true }),
+    });
+    inbox.start();
+    return () => inbox.stop();
+  }, [staff?.id, isPreviewMode, loadDeskData]);
 
   const handleRetryLiveConnection = useCallback(async () => {
     const authed = await refreshSession();
@@ -290,6 +338,14 @@ const StaffPortalShell: React.FC<{
     setConversations((prev) =>
       prev.map((c) => (c.id === updated.id ? updated : c))
     );
+  };
+
+  // Functional patch used by realtime handlers so concurrent events never overwrite each other.
+  const handlePatchConversation = (
+    id: string,
+    patch: (c: StaffConversation) => StaffConversation
+  ) => {
+    setConversations((prev) => prev.map((c) => (c.id === id ? patch(c) : c)));
   };
 
   const handleUpdateTicketStatusFromChat = async (
@@ -359,6 +415,7 @@ const StaffPortalShell: React.FC<{
           selectedConversationId={selectedConversationId}
           onSelectConversation={setSelectedConversationId}
           onUpdateConversation={handleUpdateConversation}
+          onPatchConversation={handlePatchConversation}
           onUpdateTicketStatus={handleUpdateTicketStatusFromChat}
           onOpenTicketView={(ticketId) => {
             setSelectedTicketId(ticketId);
@@ -413,6 +470,7 @@ const StaffPortalShell: React.FC<{
           onSaveNotificationPrefs={updateNotificationPrefs}
         />
       )}
+      <CallOverlay manager={staffCallManager} theme={theme} />
     </StaffPortalLayout>
   );
 };
