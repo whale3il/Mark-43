@@ -76,9 +76,9 @@ export const AdminAuthProvider: React.FC<{
   const [theme, setThemeState] = useState<'dark' | 'light'>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem(ADMIN_CONFIG.themeStorageKey);
-      if (saved === 'light' || saved === 'dark') return saved;
+      if (saved === 'dark' || saved === 'light') return saved;
     }
-    return 'dark';
+    return 'light';
   });
 
   const [sidebarMode, setSidebarModeState] = useState<AdminSidebarMode>(() => {

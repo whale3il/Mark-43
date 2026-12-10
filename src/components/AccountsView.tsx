@@ -1,58 +1,188 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  Landmark,
   Plus,
   Copy,
   Check,
-  ArrowUpRight,
-  ArrowDownLeft,
-  Sparkles,
-  Download,
-  Info,
-  Shield,
-  Layers,
-  ExternalLink
+  Wallet,
+  Landmark
 } from 'lucide-react';
 import { BankAccount, Transaction, CurrencyCode } from '../types/banking';
+import { AccountsVaultAccount, BankingService } from '../services/bankingService';
 
 interface AccountsViewProps {
   accounts: BankAccount[];
   transactions: Transaction[];
   maskBalance: boolean;
   currency: CurrencyCode;
-  onOpenTransfer: () => void;
+  accountHolderName?: string;
+  onOpenTransfer: (accountId?: AccountsVaultAccount['id']) => void;
   onOpenNewVaultModal: () => void;
   onSelectTransaction: (tx: Transaction) => void;
   theme?: 'dark' | 'light';
 }
 
+const INITIAL_ACCOUNTS_PLACEHOLDERS: AccountsVaultAccount[] = [
+  {
+    id: 'current',
+    name: 'Current Account',
+    description: 'The primary account for everyday banking and financial transactions.',
+    typeLabel: 'CURRENT · NGN',
+    currency: 'NGN',
+    balance: 0,
+    availableBalance: 0,
+    hasBalance: false,
+    isWallet: false,
+  },
+  {
+    id: 'savings',
+    name: 'Savings Account',
+    description: 'A dedicated account for setting money aside.',
+    typeLabel: 'SAVINGS · NGN',
+    currency: 'NGN',
+    balance: 0,
+    availableBalance: 0,
+    hasBalance: false,
+    isWallet: false,
+  },
+  {
+    id: 'bills',
+    name: 'Bills Account',
+    description: 'A dedicated account for allocating funds towards bills and recurring expenses.',
+    typeLabel: 'BILLS · NGN',
+    currency: 'NGN',
+    balance: 0,
+    availableBalance: 0,
+    hasBalance: false,
+    isWallet: false,
+  },
+  {
+    id: 'usd-wallet',
+    name: 'USD Wallet',
+    description: 'A blockchain-based wallet for holding digital dollars.',
+    typeLabel: 'WALLET · USDC',
+    currency: 'USDC',
+    network: 'Base Sepolia',
+    isTestnet: true,
+    balance: 0,
+    availableBalance: 0,
+    hasBalance: false,
+    isWallet: true,
+  },
+];
+
 export const AccountsView: React.FC<AccountsViewProps> = ({
-  accounts,
   transactions,
   maskBalance,
-  currency,
+  accountHolderName,
   onOpenTransfer,
   onOpenNewVaultModal,
   onSelectTransaction,
   theme = 'dark'
 }) => {
   const isLight = theme === 'light';
-  const [selectedAccountId, setSelectedAccountId] = useState<string>(accounts[0].id);
+  const [vaultAccounts, setVaultAccounts] = useState<AccountsVaultAccount[]>(
+    INITIAL_ACCOUNTS_PLACEHOLDERS
+  );
+  const [selectedAccountId, setSelectedAccountId] =
+    useState<AccountsVaultAccount['id']>('current');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const selectedAccount = accounts.find((a) => a.id === selectedAccountId) || accounts[0];
-  const accountTransactions = transactions.filter((t) => t.accountId === selectedAccount.id);
+  useEffect(() => {
+    let active = true;
+    setIsLoading(true);
+    setLoadError(null);
 
-  const copyField = (val: string, key: string) => {
-    navigator.clipboard.writeText(val);
+    BankingService.getAccountsAndVaults(accountHolderName)
+      .then((res) => {
+        if (!active) return;
+        if (Array.isArray(res.data) && res.data.length > 0) {
+          setVaultAccounts(res.data);
+        }
+        if (!res.success && res.error) {
+          setLoadError(res.error);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(err?.message || 'Unable to load account details.');
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accountHolderName]);
+
+  const selectedAccount =
+    vaultAccounts.find((a) => a.id === selectedAccountId) || vaultAccounts[0];
+
+  const accountTransactions = transactions.filter(
+    (t) =>
+      t.accountId === selectedAccount.id ||
+      Boolean(selectedAccount.backendId && t.accountId === selectedAccount.backendId)
+  );
+
+  const copyField = (val: string | undefined, key: string) => {
+    if (!val) return;
+    navigator.clipboard?.writeText(val).catch(() => {});
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1800);
   };
 
-  const formatAmount = (num: number, cur: CurrencyCode = 'USD') => {
+  const formatAmount = (
+    num: number,
+    cur: CurrencyCode | 'USDC' = 'NGN',
+    hasBalance = true
+  ) => {
     if (maskBalance) return '••••••';
-    const symbol = cur === 'EUR' ? '€' : cur === 'GBP' ? '£' : cur === 'CHF' ? 'CHF ' : cur === 'NGN' ? '₦' : '$';
-    return `${symbol}${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (!hasBalance) return '—';
+    if (cur === 'USDC') {
+      return `${num.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} USDC`;
+    }
+    const symbol =
+      cur === 'EUR'
+        ? '€'
+        : cur === 'GBP'
+        ? '£'
+        : cur === 'CHF'
+        ? 'CHF '
+        : cur === 'NGN'
+        ? '₦'
+        : '$';
+    return `${symbol}${num.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  };
+
+  const formatCardIdentifier = (acc: AccountsVaultAccount) => {
+    if (acc.isWallet) {
+      if (!acc.walletAddress) return '—';
+      if (acc.walletAddress.length <= 14) return acc.walletAddress;
+      return `${acc.walletAddress.slice(0, 6)}...${acc.walletAddress.slice(-4)}`;
+    }
+    if (!acc.accountNumber) return '—';
+    return `•••• ${acc.accountNumber.slice(-4)}`;
+  };
+
+  const getAccountNumberLabel = (id: AccountsVaultAccount['id']) => {
+    if (id === 'savings') return 'Savings Account Number';
+    if (id === 'bills') return 'Bills Account Number';
+    return 'Account Number';
+  };
+
+  const getPrimaryBalanceLabel = (id: AccountsVaultAccount['id']) => {
+    if (id === 'savings') return 'Total Savings Balance';
+    if (id === 'bills') return 'Allocated Balance';
+    if (id === 'usd-wallet') return 'USDC Balance';
+    return 'Total Balance';
   };
 
   return (
@@ -60,11 +190,19 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       {/* Header and New Account Action */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className={`text-xl font-bold tracking-tight font-sans ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
+          <h1
+            className={`text-xl font-bold tracking-tight font-sans ${
+              isLight ? 'text-slate-900' : 'text-neutral-100'
+            }`}
+          >
             Accounts & Structured Vaults
           </h1>
-          <p className={`text-xs mt-0.5 ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
-            Multi-currency treasury accounts with FDIC & FINMA segregation
+          <p
+            className={`text-xs mt-0.5 ${
+              isLight ? 'text-slate-500' : 'text-neutral-400'
+            }`}
+          >
+            NGN accounts and Base Sepolia USDC wallet
           </p>
         </div>
 
@@ -81,9 +219,21 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         </button>
       </div>
 
-      {/* Account Selector Tabs / Cards - Small Boxes */}
+      {loadError && !isLoading && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs ${
+            isLight
+              ? 'border-amber-200 bg-amber-50 text-amber-800'
+              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+          }`}
+        >
+          Unable to refresh account data from backend ({loadError}).
+        </div>
+      )}
+
+      {/* Account Selector Tabs / Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        {accounts.map((acc) => {
+        {vaultAccounts.map((acc) => {
           const isSelected = acc.id === selectedAccountId;
           return (
             <button
@@ -99,30 +249,66 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   : 'border-neutral-800/80 bg-neutral-900/40 hover:bg-neutral-900/70 hover:border-neutral-700'
               }`}
             >
-              <div className={`flex items-center justify-between text-xs mb-2 ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
-                <span className="font-mono uppercase text-[10px]">{acc.type}</span>
-                {acc.interestRate && (
-                  <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                    isLight ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                  }`}>
-                    {acc.interestRate}% APY
+              <div
+                className={`flex items-center justify-between text-xs mb-2 ${
+                  isLight ? 'text-slate-500' : 'text-neutral-400'
+                }`}
+              >
+                <span className="font-mono uppercase text-[10px]">
+                  {acc.typeLabel}
+                </span>
+                {acc.isWallet && acc.isTestnet !== false && (
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                      isLight
+                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                        : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                    }`}
+                  >
+                    Testnet
                   </span>
                 )}
               </div>
-              <div className={`text-xs font-semibold truncate ${isLight ? 'text-slate-800' : 'text-neutral-200'}`}>
-                {acc.name}
+              <div
+                className={`text-xs font-semibold truncate ${
+                  isLight ? 'text-slate-800' : 'text-neutral-200'
+                }`}
+              >
+                {acc.name} ({acc.currency})
               </div>
-              <div className={`mt-2 text-lg font-bold font-sans tabular-nums ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
-                {formatAmount(acc.balance, acc.currency)}
+              <div
+                className={`mt-2 text-lg font-bold font-sans tabular-nums ${
+                  isLight ? 'text-slate-900' : 'text-neutral-100'
+                }`}
+              >
+                {isLoading && !acc.hasBalance
+                  ? '...'
+                  : formatAmount(acc.balance, acc.currency, acc.hasBalance)}
               </div>
-              <div className="flex items-center justify-between mt-2">
-                <span className={`text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-neutral-500'}`}>
-                  •••• {acc.accountNumber.slice(-4)}
+              <div className="flex items-center justify-between mt-2 gap-2">
+                <span
+                  className={`text-[10px] font-mono truncate ${
+                    isLight ? 'text-slate-400' : 'text-neutral-500'
+                  }`}
+                >
+                  {formatCardIdentifier(acc)}
                 </span>
-                {acc.currency === 'USD' && acc.walletAddress && (
-                  <span className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">
-                    USD Wallet Linked
+                {acc.isWallet ? (
+                  <span className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 shrink-0">
+                    {acc.network || 'Base Sepolia'}
                   </span>
+                ) : (
+                  acc.status && (
+                    <span
+                      className={`text-[9px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
+                        isLight
+                          ? 'bg-slate-100 text-slate-600 border-slate-200'
+                          : 'bg-neutral-800/80 text-neutral-300 border-neutral-700'
+                      }`}
+                    >
+                      {acc.status}
+                    </span>
+                  )
                 )}
               </div>
             </button>
@@ -130,195 +316,405 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         })}
       </div>
 
-      {/* Detailed Vault Overview Card */}
+      {/* Detailed Account / Wallet Inspection */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left 2 Cols: Account Specification & Wire Instructions */}
-        <div className={`lg:col-span-2 rounded-2xl border p-6 space-y-6 ${
-          isLight ? 'border-slate-200 bg-white shadow-xs' : 'border-neutral-800 bg-neutral-900/50'
-        }`}>
-          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b ${
-            isLight ? 'border-slate-100' : 'border-neutral-800'
-          }`}>
+        {/* Left 2 Cols: Account Specification & Activity */}
+        <div
+          className={`lg:col-span-2 rounded-2xl border p-6 space-y-6 ${
+            isLight
+              ? 'border-slate-200 bg-white shadow-xs'
+              : 'border-neutral-800 bg-neutral-900/50'
+          }`}
+        >
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b ${
+              isLight ? 'border-slate-100' : 'border-neutral-800'
+            }`}
+          >
             <div>
               <div className="text-xs font-mono text-emerald-600 dark:text-emerald-400 uppercase tracking-wider font-semibold">
-                Active Vault Inspection
+                {selectedAccount.isWallet
+                  ? 'Active Wallet Inspection'
+                  : 'Active Account Inspection'}
               </div>
-              <h2 className={`text-lg font-bold mt-1 ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
-                {selectedAccount.name}
+              <h2
+                className={`text-lg font-bold mt-1 ${
+                  isLight ? 'text-slate-900' : 'text-neutral-100'
+                }`}
+              >
+                {selectedAccount.name} ({selectedAccount.currency})
               </h2>
+              <p
+                className={`text-xs mt-1 ${
+                  isLight ? 'text-slate-500' : 'text-neutral-400'
+                }`}
+              >
+                {selectedAccount.description}
+              </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={onOpenTransfer}
+                onClick={() => onOpenTransfer(selectedAccount.id)}
                 className="px-3.5 py-1.5 rounded-lg bg-emerald-500 text-neutral-950 font-medium text-xs hover:bg-emerald-400 transition-colors shadow-sm"
               >
-                Transfer from this Vault
+                {selectedAccount.isWallet
+                  ? 'Transfer from this Wallet'
+                  : 'Transfer from this Account'}
               </button>
             </div>
           </div>
 
-          {/* Wire & Account Coordinates Grid */}
-          <div>
-            <div className={`text-xs font-semibold mb-3 ${isLight ? 'text-slate-700' : 'text-neutral-300'}`}>
-              Official Wire & Clearing Coordinates
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className={`p-3 rounded-xl border flex items-center justify-between ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/70 border-neutral-800/80'
-              }`}>
-                <div>
-                  <div className={`text-[10px] font-mono uppercase ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>Account Number</div>
-                  <div className={`font-mono mt-0.5 ${isLight ? 'text-slate-900 font-semibold' : 'text-neutral-200'}`}>{selectedAccount.accountNumber}</div>
-                </div>
-                <button
-                  onClick={() => copyField(selectedAccount.accountNumber, 'acc-num')}
-                  className={`p-1.5 transition-colors ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-neutral-400 hover:text-neutral-200'}`}
-                >
-                  {copiedKey === 'acc-num' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
+          {/* Account / Wallet Coordinates Grid */}
+          {!selectedAccount.isWallet ? (
+            <div>
+              <div
+                className={`text-xs font-semibold mb-3 ${
+                  isLight ? 'text-slate-700' : 'text-neutral-300'
+                }`}
+              >
+                Account Details
               </div>
-
-              <div className={`p-3 rounded-xl border flex items-center justify-between ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/70 border-neutral-800/80'
-              }`}>
-                <div>
-                  <div className={`text-[10px] font-mono uppercase ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>Routing / ABA (Fedwire)</div>
-                  <div className={`font-mono mt-0.5 ${isLight ? 'text-slate-900 font-semibold' : 'text-neutral-200'}`}>{selectedAccount.routingNumber}</div>
-                </div>
-                <button
-                  onClick={() => copyField(selectedAccount.routingNumber, 'rout-num')}
-                  className={`p-1.5 transition-colors ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-neutral-400 hover:text-neutral-200'}`}
-                >
-                  {copiedKey === 'rout-num' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-
-              {selectedAccount.iban && (
-                <div className={`p-3 rounded-xl border flex items-center justify-between ${
-                  isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/70 border-neutral-800/80'
-                }`}>
-                  <div>
-                    <div className={`text-[10px] font-mono uppercase ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>International IBAN</div>
-                    <div className={`font-mono mt-0.5 ${isLight ? 'text-slate-900 font-semibold' : 'text-neutral-200'}`}>{selectedAccount.iban}</div>
-                  </div>
-                  <button
-                    onClick={() => copyField(selectedAccount.iban!, 'iban')}
-                    className={`p-1.5 transition-colors ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-neutral-400 hover:text-neutral-200'}`}
-                  >
-                    {copiedKey === 'iban' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              )}
-
-              {selectedAccount.swiftBic && (
-                <div className={`p-3 rounded-xl border flex items-center justify-between ${
-                  isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/70 border-neutral-800/80'
-                }`}>
-                  <div>
-                    <div className={`text-[10px] font-mono uppercase ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>SWIFT / BIC Code</div>
-                    <div className={`font-mono mt-0.5 ${isLight ? 'text-slate-900 font-semibold' : 'text-neutral-200'}`}>{selectedAccount.swiftBic}</div>
-                  </div>
-                  <button
-                    onClick={() => copyField(selectedAccount.swiftBic!, 'swift')}
-                    className={`p-1.5 transition-colors ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-neutral-400 hover:text-neutral-200'}`}
-                  >
-                    {copiedKey === 'swift' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              )}
-
-              <div className={`p-3 rounded-xl border flex items-center justify-between ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/70 border-neutral-800/80'
-              }`}>
-                <div>
-                  <div className={`text-[10px] font-mono uppercase ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>Beneficiary Bank</div>
-                  <div className={`font-mono mt-0.5 ${isLight ? 'text-slate-900 font-semibold' : 'text-neutral-200'}`}>Aureus Private Bank NA</div>
-                </div>
-              </div>
-
-              <div className={`p-3 rounded-xl border flex items-center justify-between ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/70 border-neutral-800/80'
-              }`}>
-                <div>
-                  <div className={`text-[10px] font-mono uppercase ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>Bank Address</div>
-                  <div className={`font-mono mt-0.5 ${isLight ? 'text-slate-900 font-semibold' : 'text-neutral-200'}`}>540 Madison Ave, New York, NY</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Automatic USD Provisioned Sovereign Wallet Address */}
-          {selectedAccount.currency === 'USD' && selectedAccount.walletAddress && (
-            <div className={`p-4 rounded-xl border transition-all ${
-              isLight ? 'bg-emerald-50/70 border-emerald-200' : 'bg-emerald-500/10 border-emerald-500/30'
-            }`}>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-2">
-                  <span className={`text-[10px] font-mono uppercase font-bold px-2 py-0.5 rounded-full ${
-                    isLight ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-400'
-                  }`}>
-                    Linked USD Sovereign Wallet
-                  </span>
-                  <span className={`text-[11px] ${isLight ? 'text-emerald-700' : 'text-emerald-400'}`}>
-                    • Auto-Provisioned Settlement Address
-                  </span>
-                </div>
-                <button
-                  onClick={() => copyField(selectedAccount.walletAddress!, 'usd-wallet')}
-                  className={`self-start sm:self-auto flex items-center gap-1.5 text-[11px] font-medium font-mono px-2.5 py-1 rounded-lg transition-colors ${
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between ${
                     isLight
-                      ? 'bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-2xs'
-                      : 'bg-neutral-900 hover:bg-neutral-850 text-emerald-400 border border-emerald-500/30 shadow-xs'
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
                   }`}
                 >
-                  {copiedKey === 'usd-wallet' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>Copied Address</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Wallet Address</span>
-                    </>
+                  <div className="min-w-0">
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Account Holder
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 truncate ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.accountHolder || '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      {getAccountNumberLabel(selectedAccount.id)}
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 truncate ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.accountNumber || '—'}
+                    </div>
+                  </div>
+                  {selectedAccount.accountNumber && (
+                    <button
+                      onClick={() =>
+                        copyField(selectedAccount.accountNumber, 'acc-num')
+                      }
+                      aria-label={`Copy ${getAccountNumberLabel(
+                        selectedAccount.id
+                      )}`}
+                      className={`p-1.5 transition-colors shrink-0 ${
+                        isLight
+                          ? 'text-slate-400 hover:text-slate-700'
+                          : 'text-neutral-400 hover:text-neutral-200'
+                      }`}
+                    >
+                      {copiedKey === 'acc-num' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
+
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
+                  }`}
+                >
+                  <div>
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Currency
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.currency}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
+                  }`}
+                >
+                  <div>
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Account Status
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.status || '—'}
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className={`font-mono text-xs break-all select-all font-semibold ${
-                isLight ? 'text-slate-900' : 'text-neutral-100'
-              }`}>
-                {selectedAccount.walletAddress}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div
+                className={`text-xs font-semibold ${
+                  isLight ? 'text-slate-700' : 'text-neutral-300'
+                }`}
+              >
+                Wallet Details
               </div>
-              <p className={`text-[10px] mt-1.5 ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
-                Cryptographic settlement coordinate automatically generated and paired with your USD vault.
-              </p>
+
+              <div
+                className={`p-4 rounded-xl border transition-all ${
+                  isLight
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-emerald-500/10 border-emerald-500/30'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`text-[10px] font-mono uppercase font-bold px-2 py-0.5 rounded-full ${
+                        isLight
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-emerald-500/20 text-emerald-400'
+                      }`}
+                    >
+                      Wallet Address
+                    </span>
+                    <span
+                      className={`text-[10px] font-mono uppercase font-semibold px-2 py-0.5 rounded-full border ${
+                        isLight
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      {selectedAccount.isTestnet === false
+                        ? 'Mainnet'
+                        : 'Testnet'}
+                    </span>
+                  </div>
+                  {selectedAccount.walletAddress && (
+                    <button
+                      onClick={() =>
+                        copyField(selectedAccount.walletAddress, 'usd-wallet')
+                      }
+                      className={`self-start sm:self-auto flex items-center gap-1.5 text-[11px] font-medium font-mono px-2.5 py-1 rounded-lg transition-colors ${
+                        isLight
+                          ? 'bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-2xs'
+                          : 'bg-neutral-900 hover:bg-neutral-850 text-emerald-400 border border-emerald-500/30 shadow-xs'
+                      }`}
+                    >
+                      {copiedKey === 'usd-wallet' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>Copied Address</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy Wallet Address</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+                <div
+                  className={`font-mono text-xs break-all select-all font-semibold ${
+                    isLight ? 'text-slate-900' : 'text-neutral-100'
+                  }`}
+                >
+                  {selectedAccount.walletAddress || '—'}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
+                  }`}
+                >
+                  <div>
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Network
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.network || 'Base Sepolia'}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
+                  }`}
+                >
+                  <div>
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Wallet Status
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.status || '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`p-3 rounded-xl border flex items-center justify-between ${
+                    isLight
+                      ? 'bg-slate-50 border-slate-200'
+                      : 'bg-neutral-950/70 border-neutral-800/80'
+                  }`}
+                >
+                  <div>
+                    <div
+                      className={`text-[10px] font-mono uppercase ${
+                        isLight ? 'text-slate-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Environment
+                    </div>
+                    <div
+                      className={`font-mono mt-0.5 ${
+                        isLight
+                          ? 'text-slate-900 font-semibold'
+                          : 'text-neutral-200'
+                      }`}
+                    >
+                      {selectedAccount.isTestnet === false
+                        ? 'Mainnet'
+                        : 'Testnet'}
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
           {/* Account Ledger History */}
           <div>
             <div className="flex items-center justify-between mb-3">
-              <div className={`text-xs font-semibold ${isLight ? 'text-slate-700' : 'text-neutral-300'}`}>Vault Activity</div>
-              <span className={`text-[11px] font-mono ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>{accountTransactions.length} records</span>
+              <div
+                className={`text-xs font-semibold ${
+                  isLight ? 'text-slate-700' : 'text-neutral-300'
+                }`}
+              >
+                Vault Activity
+              </div>
+              <span
+                className={`text-[11px] font-mono ${
+                  isLight ? 'text-slate-500' : 'text-neutral-500'
+                }`}
+              >
+                {accountTransactions.length} records
+              </span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className={`border-b font-mono uppercase text-[10px] ${
-                    isLight ? 'border-slate-100 text-slate-400' : 'border-neutral-800/80 text-neutral-500'
-                  }`}>
+                  <tr
+                    className={`border-b font-mono uppercase text-[10px] ${
+                      isLight
+                        ? 'border-slate-100 text-slate-400'
+                        : 'border-neutral-800/80 text-neutral-500'
+                    }`}
+                  >
                     <th className="pb-2 font-medium">Description</th>
                     <th className="pb-2 font-medium">Date</th>
                     <th className="pb-2 font-medium text-right">Amount</th>
                     <th className="pb-2 font-medium text-right">Status</th>
                   </tr>
                 </thead>
-                <tbody className={`divide-y ${isLight ? 'divide-slate-100' : 'divide-neutral-800/40'}`}>
+                <tbody
+                  className={`divide-y ${
+                    isLight ? 'divide-slate-100' : 'divide-neutral-800/40'
+                  }`}
+                >
                   {accountTransactions.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className={`py-6 text-center ${isLight ? 'text-slate-400' : 'text-neutral-500'}`}>
-                        No transactions recorded for this vault yet.
+                      <td
+                        colSpan={4}
+                        className={`py-6 text-center ${
+                          isLight ? 'text-slate-400' : 'text-neutral-500'
+                        }`}
+                      >
+                        No transactions recorded for this account yet.
                       </td>
                     </tr>
                   ) : (
@@ -330,14 +726,39 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           isLight ? 'hover:bg-slate-50' : 'hover:bg-neutral-850/50'
                         }`}
                       >
-                        <td className={`py-2.5 pr-3 font-medium ${isLight ? 'text-slate-800' : 'text-neutral-200'}`}>{tx.merchant}</td>
-                        <td className={`py-2.5 pr-3 font-mono text-[11px] ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>{tx.date}</td>
+                        <td
+                          className={`py-2.5 pr-3 font-medium ${
+                            isLight ? 'text-slate-800' : 'text-neutral-200'
+                          }`}
+                        >
+                          {tx.merchant}
+                        </td>
+                        <td
+                          className={`py-2.5 pr-3 font-mono text-[11px] ${
+                            isLight ? 'text-slate-500' : 'text-neutral-400'
+                          }`}
+                        >
+                          {tx.date}
+                        </td>
                         <td className="py-2.5 pr-3 text-right font-mono font-medium tabular-nums">
-                          <span className={tx.amount > 0 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : isLight ? 'text-slate-900 font-medium' : 'text-neutral-200'}>
-                            {tx.amount > 0 ? '+' : ''}{formatAmount(tx.amount, tx.currency)}
+                          <span
+                            className={
+                              tx.amount > 0
+                                ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                : isLight
+                                ? 'text-slate-900 font-medium'
+                                : 'text-neutral-200'
+                            }
+                          >
+                            {tx.amount > 0 ? '+' : ''}
+                            {formatAmount(tx.amount, tx.currency)}
                           </span>
                         </td>
-                        <td className={`py-2.5 text-right font-mono text-[10px] capitalize ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
+                        <td
+                          className={`py-2.5 text-right font-mono text-[10px] capitalize ${
+                            isLight ? 'text-slate-500' : 'text-neutral-400'
+                          }`}
+                        >
                           {tx.status}
                         </td>
                       </tr>
@@ -349,56 +770,198 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           </div>
         </div>
 
-        {/* Right Col: Vault Performance & Regulatory Protections */}
+        {/* Right Col: Balance Breakdown & Summary */}
         <div className="space-y-6">
-          {/* THE SMALL BOX DISPLAYING TOTAL MONEY (BALANCE BREAKDOWN) */}
-          <div className={`p-5 rounded-2xl border space-y-4 ${
-            isLight ? 'border-slate-200 bg-white shadow-xs text-slate-900' : 'border-neutral-800 bg-neutral-900/80 text-neutral-100'
-          }`}>
-            <div className={`text-xs font-semibold ${isLight ? 'text-slate-900' : 'text-neutral-200'}`}>
+          <div
+            className={`p-5 rounded-2xl border space-y-4 ${
+              isLight
+                ? 'border-slate-200 bg-white shadow-xs text-slate-900'
+                : 'border-neutral-800 bg-neutral-900/80 text-neutral-100'
+            }`}
+          >
+            <div
+              className={`text-xs font-semibold ${
+                isLight ? 'text-slate-900' : 'text-neutral-200'
+              }`}
+            >
               Balance Breakdown
             </div>
-            
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className={isLight ? 'text-slate-500' : 'text-neutral-400'}>Total Book Balance</span>
-                <span className={`font-mono font-bold tabular-nums ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
-                  {formatAmount(selectedAccount.balance, selectedAccount.currency)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className={isLight ? 'text-slate-500' : 'text-neutral-400'}>Available Immediately</span>
-                <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">
-                  {formatAmount(selectedAccount.availableBalance, selectedAccount.currency)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className={isLight ? 'text-slate-500' : 'text-neutral-400'}>Pending Holds</span>
-                <span className={`font-mono tabular-nums ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
-                  {formatAmount(selectedAccount.balance - selectedAccount.availableBalance, selectedAccount.currency)}
-                </span>
-              </div>
-              {selectedAccount.interestRate && (
-                <div className={`flex items-center justify-between text-xs pt-2 border-t ${isLight ? 'border-slate-100' : 'border-neutral-800'}`}>
-                  <span className={isLight ? 'text-slate-500' : 'text-neutral-400'}>Effective Annual Yield</span>
-                  <span className="font-mono text-cyan-600 dark:text-cyan-400 font-semibold">{selectedAccount.interestRate}% APY</span>
+
+            {!selectedAccount.isWallet ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    {getPrimaryBalanceLabel(selectedAccount.id)}
+                  </span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      isLight ? 'text-slate-900' : 'text-neutral-100'
+                    }`}
+                  >
+                    {formatAmount(
+                      selectedAccount.balance,
+                      selectedAccount.currency,
+                      selectedAccount.hasBalance
+                    )}
+                  </span>
                 </div>
-              )}
-            </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    Available Balance
+                  </span>
+                  <span className="font-mono text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">
+                    {formatAmount(
+                      selectedAccount.availableBalance,
+                      selectedAccount.currency,
+                      selectedAccount.hasBalance
+                    )}
+                  </span>
+                </div>
+                <div
+                  className={`flex items-center justify-between text-xs pt-2 border-t ${
+                    isLight ? 'border-slate-100' : 'border-neutral-800'
+                  }`}
+                >
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    Currency
+                  </span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      isLight ? 'text-slate-800' : 'text-neutral-200'
+                    }`}
+                  >
+                    {selectedAccount.currency}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    Account Status
+                  </span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      isLight ? 'text-slate-800' : 'text-neutral-200'
+                    }`}
+                  >
+                    {selectedAccount.status || '—'}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    USDC Balance
+                  </span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      isLight ? 'text-slate-900' : 'text-neutral-100'
+                    }`}
+                  >
+                    {formatAmount(
+                      selectedAccount.balance,
+                      'USDC',
+                      selectedAccount.hasBalance
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    Network
+                  </span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      isLight ? 'text-slate-800' : 'text-neutral-200'
+                    }`}
+                  >
+                    {selectedAccount.network || 'Base Sepolia'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    Network Environment
+                  </span>
+                  <span className="font-mono text-amber-600 dark:text-amber-400 font-semibold">
+                    {selectedAccount.isTestnet === false
+                      ? 'Mainnet'
+                      : 'Testnet'}
+                  </span>
+                </div>
+                <div
+                  className={`flex items-center justify-between text-xs pt-2 border-t ${
+                    isLight ? 'border-slate-100' : 'border-neutral-800'
+                  }`}
+                >
+                  <span
+                    className={isLight ? 'text-slate-500' : 'text-neutral-400'}
+                  >
+                    Wallet Status
+                  </span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      isLight ? 'text-slate-800' : 'text-neutral-200'
+                    }`}
+                  >
+                    {selectedAccount.status || '—'}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className={`p-5 rounded-2xl border space-y-3 text-xs ${
-            isLight ? 'border-slate-200 bg-white shadow-xs text-slate-700' : 'border-neutral-800 bg-neutral-900/50 text-neutral-200'
-          }`}>
-            <div className={`flex items-center gap-2 font-semibold ${isLight ? 'text-slate-900' : 'text-neutral-200'}`}>
-              <Shield className="w-4 h-4 text-emerald-500" />
-              <span>Custodial Protections</span>
+          <div
+            className={`p-5 rounded-2xl border space-y-3 text-xs ${
+              isLight
+                ? 'border-slate-200 bg-white shadow-xs text-slate-700'
+                : 'border-neutral-800 bg-neutral-900/50 text-neutral-200'
+            }`}
+          >
+            <div
+              className={`flex items-center gap-2 font-semibold ${
+                isLight ? 'text-slate-900' : 'text-neutral-200'
+              }`}
+            >
+              {selectedAccount.isWallet ? (
+                <Wallet className="w-4 h-4 text-emerald-500" />
+              ) : (
+                <Landmark className="w-4 h-4 text-emerald-500" />
+              )}
+              <span>
+                {selectedAccount.isWallet ? 'Wallet Overview' : 'Account Overview'}
+              </span>
             </div>
-            <p className={`leading-relaxed text-[11px] ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
-              Deposits are held in segregated master accounts with primary clearing through BNY Mellon and custody insurance up to $25,000,000 through Lloyd&apos;s of London syndicates.
+            <p
+              className={`leading-relaxed text-[11px] ${
+                isLight ? 'text-slate-500' : 'text-neutral-400'
+              }`}
+            >
+              {selectedAccount.description}
             </p>
-            <div className={`pt-2 text-[10px] font-mono ${isLight ? 'text-slate-400' : 'text-neutral-500'}`}>
-              REGULATORY ID: SEC-CRD #884920 · FINMA CH-491
+            <div
+              className={`pt-2 text-[10px] font-mono ${
+                isLight ? 'text-slate-400' : 'text-neutral-500'
+              }`}
+            >
+              {selectedAccount.isWallet
+                ? `${selectedAccount.network || 'Base Sepolia'} · ${
+                    selectedAccount.isTestnet === false ? 'Mainnet' : 'Testnet'
+                  } · ${selectedAccount.currency}`
+                : `${selectedAccount.typeLabel}${
+                    selectedAccount.status ? ` · ${selectedAccount.status}` : ''
+                  }`}
             </div>
           </div>
         </div>

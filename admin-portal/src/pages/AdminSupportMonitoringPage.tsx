@@ -436,6 +436,8 @@ export const AdminSupportMonitoringPage: React.FC<
                     className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                       centralTab === 'monitoring'
                         ? 'bg-emerald-500 text-neutral-950 font-semibold'
+                        : isLight
+                        ? 'text-slate-600 hover:text-slate-900'
                         : 'text-neutral-400 hover:text-neutral-200'
                     }`}
                   >
@@ -451,6 +453,8 @@ export const AdminSupportMonitoringPage: React.FC<
                     className={`px-3 py-1 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                       centralTab === 'ai'
                         ? 'bg-amber-500 text-neutral-950 font-semibold'
+                        : isLight
+                        ? 'text-slate-600 hover:text-slate-900'
                         : 'text-neutral-400 hover:text-neutral-200'
                     }`}
                   >
@@ -593,7 +597,9 @@ export const AdminSupportMonitoringPage: React.FC<
                                   ? 'bg-amber-50 border-amber-300 text-amber-950'
                                   : 'bg-amber-500/10 border-amber-500/35 text-amber-100'
                                 : isAgent
-                                ? 'bg-emerald-600 border-emerald-500 text-neutral-950 font-medium'
+                                ? isLight
+                                  ? 'bg-emerald-600 border-emerald-600 text-white font-medium'
+                                  : 'bg-emerald-600 border-emerald-500 text-neutral-950 font-medium'
                                 : isLight
                                 ? 'bg-white border-slate-200 text-slate-900'
                                 : 'bg-neutral-900 border-neutral-800 text-neutral-100'
@@ -623,7 +629,11 @@ export const AdminSupportMonitoringPage: React.FC<
                           {isAgent && !msg.deletedAt && (
                             <div className="mt-1 flex items-center gap-1 text-[10px] font-mono text-neutral-500">
                               {msg.status === 'read' ? (
-                                <CheckCheck className="w-3 h-3 text-emerald-400" />
+                                <CheckCheck
+                                  className={`w-3 h-3 ${
+                                    isLight ? 'text-emerald-600' : 'text-emerald-400'
+                                  }`}
+                                />
                               ) : (
                                 <Check className="w-3 h-3" />
                               )}
@@ -636,7 +646,11 @@ export const AdminSupportMonitoringPage: React.FC<
                   )}
 
                   {typingParty && (
-                    <div className="text-[11px] font-mono text-emerald-400 px-1">
+                    <div
+                      className={`text-[11px] font-mono px-1 ${
+                        isLight ? 'text-emerald-700' : 'text-emerald-400'
+                      }`}
+                    >
                       {typingParty} is typing...
                     </div>
                   )}

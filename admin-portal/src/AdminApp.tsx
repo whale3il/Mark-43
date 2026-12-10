@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Loader2, ShieldCheck } from 'lucide-react';
+import { Loader2, ShieldCheck, AlertTriangle, RotateCcw } from 'lucide-react';
 import { ADMIN_CONFIG } from './config/adminConfig';
 import { AdminAuthProvider, useAdminAuth } from './context/AdminAuthContext';
 import { AdminPortalLayout } from './layouts/AdminPortalLayout';
@@ -45,6 +45,67 @@ function pathToSection(pathname: string): AdminNavSection {
   return 'overview';
 }
 
+interface AdminErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class AdminErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  AdminErrorBoundaryState
+> {
+  state: AdminErrorBoundaryState = { hasError: false, errorMessage: '' };
+
+  static getDerivedStateFromError(error: Error): AdminErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Unexpected rendering failure in Admin Portal.',
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-dvh w-full flex items-center justify-center p-6 bg-slate-50 text-slate-900 dark:bg-neutral-950 dark:text-neutral-100">
+          <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 text-center">
+            <div className="w-11 h-11 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-base font-bold">Admin Console Recovery</h1>
+              <p className="text-xs text-slate-600 dark:text-neutral-400 leading-relaxed">
+                {this.state.errorMessage}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, errorMessage: '' });
+                  window.location.assign(ADMIN_CONFIG.routes.signIn);
+                }}
+                className="flex-1 py-2 px-3 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-medium text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                Return to Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reload Console</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 const AdminPortalShell: React.FC<{
   pathname: string;
   onNavigate: (path: string, replace?: boolean) => void;
@@ -56,6 +117,7 @@ const AdminPortalShell: React.FC<{
     isLoadingSession,
     realtimeStatus,
     theme,
+    toggleTheme,
     setTheme,
     sidebarMode,
     setSidebarMode,
@@ -259,12 +321,23 @@ const AdminPortalShell: React.FC<{
   }, [refreshSession, loadOperationsData, admin]);
 
   if (isLoadingSession) {
+    const isLight = theme === 'light';
     return (
-      <div className="min-h-dvh w-full flex flex-col items-center justify-center gap-3 bg-neutral-950 text-neutral-100 p-6">
+      <div
+        className={`min-h-dvh w-full flex flex-col items-center justify-center gap-3 p-6 ${
+          isLight
+            ? 'bg-slate-50 text-slate-900'
+            : 'bg-neutral-950 text-neutral-100'
+        }`}
+      >
         <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
           <ShieldCheck className="w-5 h-5 text-emerald-500" />
         </div>
-        <div className="flex items-center gap-2 text-xs font-mono text-neutral-400">
+        <div
+          className={`flex items-center gap-2 text-xs font-mono ${
+            isLight ? 'text-slate-600' : 'text-neutral-400'
+          }`}
+        >
           <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
           <span>Verifying administrator session (`aureus_admin_session`)...</span>
         </div>
@@ -305,6 +378,7 @@ const AdminPortalShell: React.FC<{
         onReturnToSignIn: exitDevPreviewMode,
       }}
       theme={theme}
+      onToggleTheme={toggleTheme}
     >
       {activeSection === 'overview' && (
         <AdminOverviewPage
@@ -440,8 +514,10 @@ export const AdminApp: React.FC = () => {
   }, []);
 
   return (
-    <AdminAuthProvider onNavigate={navigate}>
-      <AdminPortalShell pathname={pathname} onNavigate={navigate} />
-    </AdminAuthProvider>
+    <AdminErrorBoundary>
+      <AdminAuthProvider onNavigate={navigate}>
+        <AdminPortalShell pathname={pathname} onNavigate={navigate} />
+      </AdminAuthProvider>
+    </AdminErrorBoundary>
   );
 };

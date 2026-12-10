@@ -1,108 +1,54 @@
 import { STAFF_CONFIG } from '../config/staffConfig';
-
-import type {
-  StaffApiError,
-  StaffApiResult,
-} from '../types/staff.types';
+import { StaffApiError, StaffApiResult } from '../types/staff.types';
 
 /**
- * Allow development mock fallback only when the backend
- * is unreachable or an endpoint is genuinely unavailable.
- *
- * Never use mock fallback for authentication failures,
- * permission errors, validation errors, or server failures.
+ * Only returns true during Vite development (`import.meta.env.DEV`) when the backend
+ * endpoint is unreachable or not yet implemented. Never masks 401/403/400/422 errors
+ * or runs in production builds.
  */
-export function isDevMockFallbackEligible(
-  error?: StaffApiError
-): boolean {
-  if (!import.meta.env.DEV || !error) {
+export function isDevMockFallbackEligible(error?: StaffApiError): boolean {
+  if (typeof import.meta === 'undefined' || !import.meta.env?.DEV) {
     return false;
   }
-
-  // Never replace authentication or permission errors with mock data.
-  if (
-    error.status === 400 ||
-    error.status === 401 ||
-    error.status === 403 ||
-    error.status === 422
-  ) {
-    return false;
-  }
-
-  return (
-    error.code === 'NETWORK_ERROR' ||
-    error.unimplemented === true
-  );
+  if (!error) return false;
+  return Boolean(error.unimplemented || error.code === 'NETWORK_ERROR');
 }
 
-/**
- * Global unauthorized-session listeners.
- */
 type UnauthorizedListener = (reason?: string) => void;
-
 const unauthorizedListeners = new Set<UnauthorizedListener>();
 
-export function onStaffUnauthorized(
-  listener: UnauthorizedListener
-): () => void {
+export function onStaffUnauthorized(listener: UnauthorizedListener): () => void {
   unauthorizedListeners.add(listener);
-
   return () => {
     unauthorizedListeners.delete(listener);
   };
 }
 
-/**
- * Notify subscribed components when a staff session expires.
- */
-function notifyUnauthorized(reason?: string): void {
+function notifyUnauthorized(reason?: string) {
   unauthorizedListeners.forEach((listener) => {
     try {
       listener(reason);
     } catch {
-      // Prevent one listener from interrupting others.
+      // Ignore listener exceptions
     }
   });
 }
 
-/**
- * Additional request options supported by the Staff API client.
- */
 export interface StaffRequestOptions extends RequestInit {
+  /** Skip broadcasting global session-expired event (used by signin / invite / initial probe). */
   skipUnauthorizedEvent?: boolean;
 }
 
-/**
- * Central HTTP client for the WhalesVault Staff Portal.
- *
- * Authentication is managed by the Express backend using
- * HTTP-only cookies and PostgreSQL-backed staff sessions.
- *
- * No access tokens are stored in localStorage.
- */
 export async function staffApiRequest<T = unknown>(
   endpoint: string,
   options: StaffRequestOptions = {}
 ): Promise<StaffApiResult<T>> {
-  const {
-    skipUnauthorizedEvent = false,
-    ...fetchOptions
-  } = options;
-
-  // Normalize relative API paths.
-  const rawPath = endpoint.startsWith('/')
-    ? endpoint
-    : `/${endpoint}`;
-
-  const path = rawPath.startsWith('/api/')
-    ? rawPath.slice(4)
-    : rawPath;
-
+  const { skipUnauthorizedEvent = false, ...fetchOptions } = options;
+  const rawPath = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const path = rawPath.startsWith('/api/') ? rawPath.slice(4) : rawPath;
   const url = `${STAFF_CONFIG.apiBaseUrl}${path}`;
 
-  // Prepare HTTP headers.
   const headers = new Headers(fetchOptions.headers || {});
-
   if (
     !headers.has('Content-Type') &&
     fetchOptions.body &&
@@ -110,60 +56,38 @@ export async function staffApiRequest<T = unknown>(
   ) {
     headers.set('Content-Type', 'application/json');
   }
-
   headers.set('Accept', 'application/json');
   // Tells shared support routes which session (customer vs staff) this portal is acting as.
   headers.set('X-WhalesVault-Portal', 'staff');
 
   try {
-    /**
-     * Send request to WhalesVault Express backend.
-     *
-     * credentials: 'include' allows the browser to send
-     * the HTTP-only staff session cookie automatically.
-     */
     const response = await fetch(url, {
       ...fetchOptions,
       credentials: 'include',
       headers,
     });
 
-    const contentType =
-      response.headers.get('content-type') || '';
-
-    const isJson =
-      contentType.includes('application/json') ||
-      contentType.includes('+json');
-
-    let parsed: any = null;
-    let jsonParseFailed = false;
+    const contentType = response.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+    let parsed: Record<string, any> | null = null;
 
     if (isJson) {
       try {
         parsed = await response.json();
       } catch {
-        jsonParseFailed = true;
+        parsed = null;
       }
     }
 
-    /**
-     * 401 — Staff session expired or authentication failed.
-     */
     if (response.status === 401) {
-      const code =
-        parsed?.error?.code ||
-        parsed?.code ||
-        'SESSION_EXPIRED';
-
+      const code = parsed?.error?.code || parsed?.code || 'SESSION_EXPIRED';
       const message =
         parsed?.error?.message ||
         parsed?.message ||
-        'Your WhalesVault staff session has expired. Please sign in again.';
-
+        'Your staff session has expired. Please sign in again.';
       if (!skipUnauthorizedEvent) {
         notifyUnauthorized(message);
       }
-
       return {
         success: false,
         error: {
@@ -174,41 +98,15 @@ export async function staffApiRequest<T = unknown>(
       };
     }
 
-    /**
-     * 403 — Authenticated but not authorized.
-     */
-    if (response.status === 403) {
-      return {
-        success: false,
-        error: {
-          code:
-            parsed?.error?.code ||
-            parsed?.code ||
-            'ACCESS_DENIED',
-
-          message:
-            parsed?.error?.message ||
-            parsed?.message ||
-            'You do not have permission to perform this operation.',
-
-          status: 403,
-        },
-      };
-    }
-
-    /**
-     * Handle other unsuccessful HTTP responses.
-     */
     if (!response.ok) {
-      const status = response.status;
-
-      // These responses indicate a potentially missing API endpoint.
-      // A 404 may also mean a missing resource, so callers should
-      // avoid automatically substituting mock data.
+      const isHtmlFallback = !isJson && (response.status === 404 || response.status === 405);
       const unimplemented =
-        status === 404 ||
-        status === 501 ||
-        (status === 405 && !isJson);
+        response.status === 404 ||
+        response.status === 501 ||
+        response.status === 502 ||
+        response.status === 503 ||
+        response.status === 504 ||
+        isHtmlFallback;
 
       return {
         success: false,
@@ -216,111 +114,44 @@ export async function staffApiRequest<T = unknown>(
           code:
             parsed?.error?.code ||
             parsed?.code ||
-            (unimplemented
-              ? 'ENDPOINT_UNAVAILABLE'
-              : `HTTP_${status}`),
-
+            (unimplemented ? 'ENDPOINT_UNAVAILABLE' : `HTTP_${response.status}`),
           message:
             parsed?.error?.message ||
             parsed?.message ||
             (unimplemented
-              ? `WhalesVault API endpoint ${url} is unavailable.`
-              : `Request failed with HTTP status ${status}.`),
-
-          status,
-
-          field:
-            parsed?.error?.field ||
-            parsed?.field,
-
+              ? `Backend endpoint ${url} is not active in this environment.`
+              : `Request failed with HTTP status ${response.status}.`),
+          status: response.status,
+          field: parsed?.error?.field || parsed?.field,
           unimplemented,
         },
       };
     }
 
-    /**
-     * Handle valid empty responses such as HTTP 204.
-     */
-    if (response.status === 204 || response.status === 205) {
-      return {
-        success: true,
-        data: undefined as T,
-      };
-    }
-
-    /**
-     * Ensure successful responses contain valid JSON.
-     */
-    if (!isJson || jsonParseFailed) {
+    if (!isJson) {
+      // Vite SPA fallback can serve index.html with 200 OK if /api isn't mounted
       return {
         success: false,
         error: {
-          code: 'INVALID_API_RESPONSE',
-          message:
-            `WhalesVault API endpoint ${url} did not return valid JSON.`,
+          code: 'ENDPOINT_UNAVAILABLE',
+          message: `API endpoint ${url} did not return JSON. Ensure the Express Staff backend is connected.`,
           status: response.status,
+          unimplemented: true,
         },
       };
     }
 
-    /**
-     * Handle backend responses that explicitly report failure.
-     */
-    if (parsed?.success === false) {
-      return {
-        success: false,
-        error: {
-          code:
-            parsed?.error?.code ||
-            parsed?.code ||
-            'REQUEST_FAILED',
-
-          message:
-            parsed?.error?.message ||
-            parsed?.message ||
-            'The WhalesVault request could not be completed.',
-
-          status: response.status,
-
-          field:
-            parsed?.error?.field ||
-            parsed?.field,
-        },
-      };
-    }
-
-    /**
-     * Extract successful response data.
-     */
-    const data =
-      parsed?.data !== undefined
-        ? parsed.data
-        : parsed;
-
+    const data = parsed?.data !== undefined ? parsed.data : parsed;
     return {
       success: true,
       data: data as T,
       message: parsed?.message,
     };
   } catch (err: unknown) {
-    /**
-     * Distinguish cancelled requests from network failures.
-     */
-    if (err instanceof Error && err.name === 'AbortError') {
-      return {
-        success: false,
-        error: {
-          code: 'REQUEST_ABORTED',
-          message: 'The request was cancelled.',
-        },
-      };
-    }
-
     const message =
       err instanceof Error
         ? err.message
-        : 'Unable to reach the WhalesVault Staff API.';
-
+        : 'Unable to reach Aureus Staff Gateway API.';
     return {
       success: false,
       error: {

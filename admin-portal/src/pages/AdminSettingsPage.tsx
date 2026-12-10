@@ -163,7 +163,11 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-neutral-800/40 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          <div
+            className={`pt-3 border-t grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs ${
+              isLight ? 'border-slate-200' : 'border-neutral-800/40'
+            }`}
+          >
             {(
               [
                 {
@@ -230,7 +234,11 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
                   : 'border-neutral-800 bg-neutral-950/60 hover:bg-neutral-800/40'
               }`}
             >
-              <Moon className="w-4 h-4 text-emerald-400 shrink-0" />
+              <Moon
+                className={`w-4 h-4 shrink-0 ${
+                  isLight ? 'text-sky-600' : 'text-emerald-400'
+                }`}
+              />
               <div>
                 <div className="text-xs font-semibold">Obsidian Dark</div>
                 <div className="text-[11px] text-neutral-400">
@@ -262,7 +270,11 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
             </button>
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-neutral-800/40">
+          <div
+            className={`space-y-2 pt-2 border-t ${
+              isLight ? 'border-slate-200' : 'border-neutral-800/40'
+            }`}
+          >
             <div className="flex items-center gap-2 text-xs font-semibold">
               <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-500" />
               <span>Desktop Sidebar Mode</span>
@@ -327,7 +339,11 @@ export const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
             </span>
           </div>
 
-          <div className="divide-y divide-neutral-800/40">
+          <div
+            className={`divide-y ${
+              isLight ? 'divide-slate-200' : 'divide-neutral-800/40'
+            }`}
+          >
             {(
               [
                 {

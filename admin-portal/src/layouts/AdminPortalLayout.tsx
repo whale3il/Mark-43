@@ -10,6 +10,8 @@ import {
   X,
   ShieldCheck,
   Loader2,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import {
   AdminNavSection,
@@ -44,6 +46,7 @@ interface AdminPortalLayoutProps {
   realtimeStatus: AdminRealtimeStatus;
   previewInfo?: AdminPreviewBannerInfo;
   theme: 'dark' | 'light';
+  onToggleTheme?: () => void;
   children: React.ReactNode;
 }
 
@@ -59,6 +62,7 @@ export const AdminPortalLayout: React.FC<AdminPortalLayoutProps> = ({
   realtimeStatus,
   previewInfo,
   theme,
+  onToggleTheme,
   children,
 }) => {
   const isLight = theme === 'light';
@@ -191,8 +195,12 @@ export const AdminPortalLayout: React.FC<AdminPortalLayoutProps> = ({
           </div>
 
           {!collapsed && (
-            <div className="mt-2.5 pt-2 border-t border-neutral-800/40 flex items-center justify-between gap-2 text-[11px] font-mono">
-              <span className="text-emerald-500 truncate">
+            <div
+              className={`mt-2.5 pt-2 border-t flex items-center justify-between gap-2 text-[11px] font-mono ${
+                isLight ? 'border-slate-200' : 'border-neutral-800/40'
+              }`}
+            >
+              <span className="text-emerald-600 dark:text-emerald-500 truncate">
                 {admin.accessLevel}
               </span>
             </div>
@@ -296,6 +304,61 @@ export const AdminPortalLayout: React.FC<AdminPortalLayoutProps> = ({
                 : 'Standby'}
             </span>
           </div>
+        )}
+
+        {onToggleTheme && (
+          <button
+            type="button"
+            title={
+              collapsed
+                ? isLight
+                  ? 'Switch to Dark Mode'
+                  : 'Switch to Light Mode'
+                : undefined
+            }
+            aria-label={isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+            onMouseEnter={(e) =>
+              collapsed &&
+              showTooltip(
+                isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode',
+                e.currentTarget
+              )
+            }
+            onMouseLeave={hideTooltip}
+            onClick={() => {
+              onToggleTheme();
+              hideTooltip();
+            }}
+            className={`w-full flex items-center ${
+              collapsed ? 'justify-center px-0' : 'justify-between px-3'
+            } gap-2.5 min-h-[42px] py-2 rounded-xl text-xs font-medium transition-colors border cursor-pointer ${
+              isLight
+                ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                : 'bg-neutral-900/60 border-neutral-800 text-neutral-300 hover:bg-neutral-900'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {isLight ? (
+                <Moon className="w-4 h-4 shrink-0 text-sky-600" />
+              ) : (
+                <Sun className="w-4 h-4 shrink-0 text-amber-400" />
+              )}
+              {!collapsed && (
+                <span className="whitespace-nowrap">
+                  {isLight ? 'Light Theme' : 'Dark Theme'}
+                </span>
+              )}
+            </div>
+            {!collapsed && (
+              <span
+                className={`text-[10px] font-mono uppercase ${
+                  isLight ? 'text-slate-500' : 'text-neutral-500'
+                }`}
+              >
+                {isLight ? 'Dark' : 'Light'}
+              </span>
+            )}
+          </button>
         )}
 
         <button
@@ -444,24 +507,48 @@ export const AdminPortalLayout: React.FC<AdminPortalLayoutProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onSelectSection('monitoring')}
-          className={`px-2.5 h-9 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 shrink-0 cursor-pointer ${
-            activeSection === 'monitoring'
-              ? 'bg-emerald-500 text-neutral-950 border-emerald-500 font-semibold'
-              : isLight
-              ? 'bg-slate-50 border-slate-200 text-slate-700'
-              : 'bg-neutral-900 border-neutral-800 text-neutral-300'
-          }`}
-        >
-          <Eye className="w-3.5 h-3.5" />
-          {waitingQueueCount > 0 && (
-            <span className="font-mono font-bold tabular-nums">
-              {waitingQueueCount}
-            </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={
+                isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'
+              }
+              title={isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}
+              className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer ${
+                isLight
+                  ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  : 'bg-neutral-900 border-neutral-800 text-neutral-300 hover:bg-neutral-800'
+              }`}
+            >
+              {isLight ? (
+                <Moon className="w-4 h-4 text-sky-600" />
+              ) : (
+                <Sun className="w-4 h-4 text-amber-400" />
+              )}
+            </button>
           )}
-        </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectSection('monitoring')}
+            className={`px-2.5 h-9 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 shrink-0 cursor-pointer ${
+              activeSection === 'monitoring'
+                ? 'bg-emerald-500 text-neutral-950 border-emerald-500 font-semibold'
+                : isLight
+                ? 'bg-slate-50 border-slate-200 text-slate-700'
+                : 'bg-neutral-900 border-neutral-800 text-neutral-300'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            {waitingQueueCount > 0 && (
+              <span className="font-mono font-bold tabular-nums">
+                {waitingQueueCount}
+              </span>
+            )}
+          </button>
+        </div>
       </header>
 
       {/* Mobile Slide-Out Drawer */}

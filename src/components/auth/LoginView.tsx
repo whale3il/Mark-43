@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { useGoogleLogin } from '@react-oauth/google';
+import React, { useState } from 'react';
 import {
   Lock,
   Mail,
@@ -7,7 +6,6 @@ import {
   EyeOff,
   ShieldCheck,
   ArrowRight,
-  Sparkles,
   CheckCircle2,
   AlertCircle,
   Sun,
@@ -93,6 +91,13 @@ const [googleLoading, setGoogleLoading] = useState(false);
 const [googleError, setGoogleError] = useState<string | null>(null);
 
 const triggerGoogleAuth = async () => {
+  if (!supabase) {
+    setGoogleError(
+      'Google OAuth via Supabase is not configured in this environment (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY missing).'
+    );
+    return;
+  }
+
   setGoogleLoading(true);
   setGoogleError(null);
 
@@ -207,18 +212,6 @@ const triggerGoogleAuth = async () => {
   }
 };
 
-  // 1-Click Demo Login
-  // const handleDemoLogin = () => {
-  //   setLoading(true);
-  //   setError(null);
-  //   const demoUser = AuthService.getDemoUser();
-  //   setLoginSuccess(demoUser);
-  //   setTimeout(() => {
-  //     onSuccess(demoUser);
-  //   }, 400);
-  //   setLoading(false);
-  // };
-
   // Forgot Password Submit
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -293,19 +286,6 @@ const triggerGoogleAuth = async () => {
           >
             {isLight ? <Moon className="w-4 h-4 text-sky-500" /> : <Sun className="w-4 h-4 text-amber-400" />}
           </button>
-
-          {/* <button
-            type="button"
-            onClick={handleDemoLogin}
-            className={`hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all font-mono ${
-              isLight
-                ? 'border-emerald-600/30 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            <span>1-Click Demo Login</span>
-          </button> */}
         </div>
       </header>
 
@@ -546,23 +526,6 @@ const triggerGoogleAuth = async () => {
               )}
             </button>
           </form>
-
-          {/* 1-Click Demo Login */}
-          {/* <div className={`mt-4 pt-4 border-t ${isLight ? 'border-slate-100' : 'border-neutral-800'}`}>
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              disabled={loading}
-              className={`w-full py-2 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-2 transition-all group ${
-                isLight
-                  ? 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
-                  : 'border-neutral-700 bg-neutral-800/60 hover:bg-neutral-800 text-neutral-200'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <span>Instant Demo Access (Alexander V. Wright)</span>
-            </button>
-          </div> */}
 
           {/* Link to Create Account */}
           <div className="mt-5 text-center">

@@ -388,7 +388,9 @@ export const AdminTicketManagementPage: React.FC<
                     onClick={() => handleStatusChange(ticket, st)}
                     className={`py-2 px-3 rounded-xl border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
                       ticket.status === st
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400 font-semibold'
+                        ? isLight
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-700 font-semibold'
+                          : 'border-emerald-500 bg-emerald-500/15 text-emerald-400 font-semibold'
                         : isLight
                         ? 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
                         : 'border-neutral-800 bg-neutral-950/50 hover:bg-neutral-800 text-neutral-300'
@@ -408,7 +410,11 @@ export const AdminTicketManagementPage: React.FC<
                     : 'bg-rose-500/10 border-rose-500/35'
                 }`}
               >
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-400">
+                <div
+                  className={`flex items-center gap-1.5 text-xs font-semibold ${
+                    isLight ? 'text-rose-700' : 'text-rose-400'
+                  }`}
+                >
                   <AlertTriangle className="w-3.5 h-3.5" />
                   <span>Confirm Ticket Escalation?</span>
                 </div>
@@ -416,7 +422,11 @@ export const AdminTicketManagementPage: React.FC<
                   <button
                     type="button"
                     onClick={() => setConfirmSensitiveAction(null)}
-                    className="flex-1 py-1.5 rounded-lg border border-neutral-700 text-xs cursor-pointer"
+                    className={`flex-1 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                      isLight
+                        ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                    }`}
                   >
                     Cancel
                   </button>
@@ -498,7 +508,11 @@ export const AdminTicketManagementPage: React.FC<
                   <button
                     type="button"
                     onClick={() => setConfirmSensitiveAction(null)}
-                    className="flex-1 py-1.5 rounded-lg border border-neutral-700 text-xs cursor-pointer"
+                    className={`flex-1 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                      isLight
+                        ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                    }`}
                   >
                     Cancel
                   </button>
@@ -568,7 +582,11 @@ export const AdminTicketManagementPage: React.FC<
           </div>
 
           {/* Authorized Internal Notes (isWhisper) */}
-          <div className="space-y-3 pt-2 border-t border-neutral-800/40">
+          <div
+            className={`space-y-3 pt-2 border-t ${
+              isLight ? 'border-slate-200' : 'border-neutral-800/40'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <div
                 className={`flex items-center gap-1.5 text-xs font-semibold ${

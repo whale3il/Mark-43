@@ -253,11 +253,17 @@ export const AdminStaffManagementPage: React.FC<
   const renderAvailabilityText = (av: AdminAvailabilityEnum) => {
     const color =
       av === 'ONLINE'
-        ? 'text-emerald-500'
+        ? isLight
+          ? 'text-emerald-700'
+          : 'text-emerald-500'
         : av === 'BUSY'
-        ? 'text-amber-500'
+        ? isLight
+          ? 'text-amber-700'
+          : 'text-amber-500'
         : av === 'AWAY'
-        ? 'text-sky-400'
+        ? isLight
+          ? 'text-sky-700'
+          : 'text-sky-400'
         : 'text-neutral-500';
     return <span className={`font-mono font-semibold ${color}`}>{av}</span>;
   };
@@ -265,11 +271,19 @@ export const AdminStaffManagementPage: React.FC<
   const renderAccountStatusText = (st: AdminAccountStatus) => {
     const color =
       st === 'ACTIVE'
-        ? 'text-emerald-500'
+        ? isLight
+          ? 'text-emerald-700'
+          : 'text-emerald-500'
         : st === 'INVITED'
-        ? 'text-sky-400'
+        ? isLight
+          ? 'text-sky-700'
+          : 'text-sky-400'
         : st === 'SUSPENDED'
-        ? 'text-amber-500'
+        ? isLight
+          ? 'text-amber-700'
+          : 'text-amber-500'
+        : isLight
+        ? 'text-rose-700'
         : 'text-rose-500';
     return <span className={`font-mono font-semibold ${color}`}>{st}</span>;
   };
@@ -622,7 +636,11 @@ export const AdminStaffManagementPage: React.FC<
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between pt-2 border-t border-neutral-800/40 text-xs">
+                  <div
+                    className={`flex items-center justify-between pt-2 border-t text-xs ${
+                      isLight ? 'border-slate-200' : 'border-neutral-800/40'
+                    }`}
+                  >
                     <div>{renderAccountStatusText(member.accountStatus)}</div>
                     <button
                       type="button"
@@ -692,7 +710,11 @@ export const AdminStaffManagementPage: React.FC<
                 disabled={isSubmitting}
                 onClick={() => setActiveModal(null)}
                 aria-label="Close modal"
-                className="p-2 rounded-lg text-neutral-400 hover:text-neutral-200 cursor-pointer"
+                className={`p-2 rounded-lg cursor-pointer ${
+                  isLight
+                    ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-200/70'
+                    : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800'
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -868,7 +890,11 @@ export const AdminStaffManagementPage: React.FC<
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => setActiveModal(null)}
-                    className="px-4 py-2.5 rounded-xl border border-neutral-700 text-xs font-medium cursor-pointer"
+                    className={`px-4 py-2.5 rounded-xl border text-xs font-medium cursor-pointer ${
+                      isLight
+                        ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                    }`}
                   >
                     Cancel
                   </button>
@@ -1058,7 +1084,11 @@ export const AdminStaffManagementPage: React.FC<
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => setActiveModal(null)}
-                    className="px-4 py-2.5 rounded-xl border border-neutral-700 text-xs font-medium cursor-pointer"
+                    className={`px-4 py-2.5 rounded-xl border text-xs font-medium cursor-pointer ${
+                      isLight
+                        ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                    }`}
                   >
                     Cancel
                   </button>

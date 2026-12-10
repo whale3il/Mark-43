@@ -200,16 +200,15 @@ export const StaffAuthProvider: React.FC<{
     });
   }, [onNavigate]);
 
-  // Connect permission-scoped Ably realtime ONLY when staff session is backend-authenticated
+  // Subscribe to Ably connection status & disconnect when unauthenticated.
+  // Never request Ably authorization until a conversation is selected.
   useEffect(() => {
     const unsubStatus = staffAblyService.onStatusChange((status, detail) => {
       setRealtimeStatus(status);
       setRealtimeDetail(detail);
     });
 
-    if (verifiedStaff?.id) {
-      staffAblyService.connect(verifiedStaff.id);
-    } else {
+    if (!verifiedStaff?.id) {
       staffAblyService.disconnect();
     }
 
