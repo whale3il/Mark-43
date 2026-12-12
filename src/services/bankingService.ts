@@ -553,6 +553,10 @@ export interface UsdcTransferStatus {
 }
 
 export class BankingService {
+  static async getUsdcNgnQuote(signal?: AbortSignal) {
+    return apiRequest<{ rate: number; quotedAt: string }>('/banking/rates/usdc-ngn', { signal });
+  }
+
   /**
    * GET /api/banking/overview
    * Retrieves the 4 dashboard summary cards (Current, Savings, Bills in NGN, and USD Wallet in USDC).

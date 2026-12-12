@@ -34,6 +34,8 @@ import {
   WhalesVaultTransaction,
 } from '../services/bankingService';
 
+const QUOTE_REFRESH_MS = 60_000;
+
 const DEFAULT_OVERVIEW_CARDS: OverviewAccountCard[] = [
   { id: 'current', name: 'Current Account', currency: 'NGN', balance: 0, accountNumber: '' },
   { id: 'savings', name: 'Savings Account', currency: 'NGN', balance: 0, accountNumber: '' },
@@ -72,6 +74,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [txFilter, setTxFilter] = useState<'all' | 'inflow' | 'outflow'>('all');
   const [activeChartMonth, setActiveChartMonth] = useState<number | null>(4); // August index default
   const [overviewCards, setOverviewCards] = useState<OverviewAccountCard[]>(DEFAULT_OVERVIEW_CARDS);
+  const [usdcNgnRate, setUsdcNgnRate] = useState<number | null>(null);
   const [ledgerTransactions, setLedgerTransactions] = useState<WhalesVaultTransaction[]>([]);
   const [isLoadingLedger, setIsLoadingLedger] = useState<boolean>(true);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
@@ -116,13 +119,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, []);
 
-  // Balances come only from GET /api/banking/overview (Formance for NGN, Base Sepolia for USDC).
-  // NGN and USDC are never added together: there is no verified conversion rate.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    const refreshQuote = async () => {
+      const response = await BankingService.getUsdcNgnQuote(controller.signal);
+      if (controller.signal.aborted) return;
+
+      const rate = response.data?.rate;
+      setUsdcNgnRate(response.success && typeof rate === 'number' && Number.isFinite(rate) && rate > 0
+        ? rate
+        : null);
+    };
+
+    void refreshQuote();
+    const timer = window.setInterval(() => { void refreshQuote(); }, QUOTE_REFRESH_MS);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Only show a combined total once all of its component balances are verified.
   const verifiedNgnCards = overviewCards.filter((c) => c.currency === 'NGN' && c.hasBalance);
   const totalNgnBalance = verifiedNgnCards.reduce((acc, c) => acc + c.balance, 0);
   const currentCard = overviewCards.find((c) => c.id === 'current');
   const savingsCard = overviewCards.find((c) => c.id === 'savings');
   const walletCard = overviewCards.find((c) => c.id === 'usd-wallet');
+  const hasFullNgnBalance = verifiedNgnCards.length === 3;
+  const combinedBalance = hasFullNgnBalance && walletCard?.hasBalance
+    ? walletCard.balance === 0
+      ? totalNgnBalance
+      : usdcNgnRate === null
+        ? null
+        : totalNgnBalance + walletCard.balance * usdcNgnRate
+    : null;
+  const balanceLabel = combinedBalance !== null
+    ? 'Total Balance'
+    : hasFullNgnBalance
+      ? 'NGN Balance'
+      : verifiedNgnCards.length > 0
+        ? 'NGN Subtotal'
+        : 'Total Balance';
+  const displayedBalance = combinedBalance ?? (verifiedNgnCards.length > 0 ? totalNgnBalance : null);
   const showBalance = (card: OverviewAccountCard | undefined) =>
     card && card.hasBalance
       ? formatAmount(card.balance, card.currency)
@@ -283,7 +322,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 isLight ? 'text-slate-500' : 'text-neutral-400'
               }`}
             >
-              <span>Total NGN Balance</span>
+              <span>{balanceLabel}</span>
             </div>
 
             <div
@@ -291,7 +330,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 isLight ? 'text-slate-900' : 'text-neutral-100'
               }`}
             >
-              {verifiedNgnCards.length > 0 ? formatAmount(totalNgnBalance, 'NGN') : '—'}
+              {displayedBalance === null ? '—' : formatAmount(displayedBalance, 'NGN')}
             </div>
 
             <div
