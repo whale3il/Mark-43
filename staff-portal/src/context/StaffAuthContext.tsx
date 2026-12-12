@@ -164,6 +164,29 @@ export const StaffAuthProvider: React.FC<{
     };
   }, [staff?.id]);
 
+  // Availability, active chats and capacity are authoritative on the backend (GET /api/staff/availability).
+  useEffect(() => {
+    if (!verifiedStaff?.id) return;
+    let active = true;
+    staffPortalService.getAvailability().then((res) => {
+      if (!active || !res.success || !res.data) return;
+      const { availability, activeChatsCount, maxChats } = res.data;
+      setVerifiedStaff((prev) =>
+        prev && prev.id === verifiedStaff.id
+          ? {
+              ...prev,
+              availability,
+              activeChatsCount: activeChatsCount ?? prev.activeChatsCount,
+              maxChats: maxChats ?? prev.maxChats,
+            }
+          : prev
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [verifiedStaff?.id]);
+
   // Listen for 401 session expiration from any authenticated Staff API call
   useEffect(() => {
     return onStaffUnauthorized((reason) => {
@@ -177,16 +200,15 @@ export const StaffAuthProvider: React.FC<{
     });
   }, [onNavigate]);
 
-  // Connect permission-scoped Ably realtime ONLY when staff session is backend-authenticated
+  // Subscribe to Ably connection status & disconnect when unauthenticated.
+  // Never request Ably authorization until a conversation is selected.
   useEffect(() => {
     const unsubStatus = staffAblyService.onStatusChange((status, detail) => {
       setRealtimeStatus(status);
       setRealtimeDetail(detail);
     });
 
-    if (verifiedStaff?.id) {
-      staffAblyService.connect(verifiedStaff.id);
-    } else {
+    if (!verifiedStaff?.id) {
       staffAblyService.disconnect();
     }
 

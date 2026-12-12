@@ -198,7 +198,7 @@ export const CustomerWelcomeModal: React.FC<CustomerWelcomeModalProps> = ({
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <label className="text-xs font-semibold uppercase tracking-wider text-emerald-500">
-                2. Assigned Specialist Desk
+                2. Preferred Specialist Desk
               </label>
               <label className="flex items-center gap-2 cursor-pointer text-xs">
                 <input
@@ -213,6 +213,10 @@ export const CustomerWelcomeModal: React.FC<CustomerWelcomeModalProps> = ({
               </label>
             </div>
 
+            <p className={`mb-2 text-[11px] ${isLight ? 'text-slate-500' : 'text-neutral-400'}`}>
+              Assignment is decided by the desk from live availability and capacity. If nobody is free, your inquiry
+              waits in the queue and is assigned as soon as a specialist comes online.
+            </p>
             {autoAssign ? (
               <div
                 className={`p-3.5 rounded-xl border flex items-center justify-between ${

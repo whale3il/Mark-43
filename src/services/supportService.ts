@@ -5,11 +5,17 @@
  *
  * Architectural rules:
  * - Directs all support queries and mutations to `/api/support/*`.
- * - Falls back cleanly to the single isolated mock data source (`src/data/mockData.ts`)
- *   when the external backend is offline or not yet connected.
+ * - Live communication (conversations, messages, attachments, receipts, close) never
+ *   falls back to mock data. Tickets/dashboard keep their existing mock fallback.
  */
 
 import { apiRequest, ApiResponse } from './apiClient';
+import {
+  ConversationContext,
+  mergeMessages,
+  normalizeConversation,
+  normalizeMessage,
+} from './supportNormalizers';
 import {
   SupportAgent,
   SupportConversation,
@@ -64,167 +70,158 @@ export class SupportService {
     };
   }
 
-  /** Backend conversation and message shapes. These records are intentionally not UI-shaped. */
-  static normalizeMessage(raw: any, conversationId: string): SupportMessage {
-    const role = raw?.sender?.role;
-    return {
-      id: String(raw?.id || ''),
-      conversationId: String(raw?.conversationId || conversationId),
-      sender: role === 'CUSTOMER' ? 'customer' : role === 'STAFF' ? 'agent' : 'system',
-      text: String(raw?.content ?? ''),
-      timestamp: raw?.createdAt
-        ? new Date(raw.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : '',
-      status: 'sent',
-      agentId: role === 'STAFF' ? raw?.senderId : undefined,
-      agentName: role === 'STAFF'
-        ? [raw?.sender?.firstName, raw?.sender?.lastName].filter(Boolean).join(' ')
-        : undefined,
-    };
+  // ---------------------------------------------------------------------------
+  // Live customer <-> staff communication (Express / Prisma / Ably).
+  // No mock success fallbacks: a failed request is reported as failed.
+  // ---------------------------------------------------------------------------
+static normalizeMessage(
+  raw: any,
+  conversationId: string,
+  viewerId?: string
+): SupportMessage {
+  return normalizeMessage(raw, conversationId, viewerId, 'CUSTOMER');
+}
+  static normalizeConversation(raw: any, context: ConversationContext): SupportConversation {
+    return normalizeConversation(raw, context);
   }
 
-  static normalizeConversation(
-    raw: any,
-    context: { customerId: string; customerName: string; customerTier: string; staffList?: SupportAgent[]; agent?: SupportAgent; subject?: string; category?: InquiryCategory }
-  ): SupportConversation {
-    const participants = Array.isArray(raw?.participants) ? raw.participants : [];
-    const customerParticipant = participants.find((p: any) => p?.user?.role === 'CUSTOMER');
-    const staffParticipant = participants.find((p: any) => p?.user?.role === 'STAFF');
-    const assignedId = raw?.assignedStaffId || staffParticipant?.userId;
-    const directoryStaff = context.staffList?.find((s) => s.id === assignedId);
-    const participantName = staffParticipant?.user
-      ? [staffParticipant.user.firstName, staffParticipant.user.lastName].filter(Boolean).join(' ')
-      : '';
-    const fallbackAgent: SupportAgent = {
-      id: assignedId || '',
-      name: assignedId ? (participantName || 'Assigned specialist') : 'Waiting for available specialist',
-      initials: assignedId ? (participantName.split(/\s+/).map((p: string) => p[0]).slice(0, 2).join('').toUpperCase() || 'SS') : '…',
-      role: 'Support Specialist',
-      department: 'Private Wealth',
-      specialization: '',
-      status: 'offline',
-      responseTime: '—', license: '', office: '', directPhone: '', email: '',
-      activeConversationsCount: 0, availabilityLabel: 'WAITING',
-    };
-    // Never label an unassigned waiting conversation as connected to the selected agent.
-    const agent = directoryStaff || (assignedId && context.agent?.id === assignedId ? context.agent : fallbackAgent);
-    const messages = Array.isArray(raw?.messages)
-      ? raw.messages.map((m: any) => this.normalizeMessage(m, raw.id))
-      : [];
-    const last = messages[messages.length - 1];
-    return {
-      id: String(raw?.id || ''),
-      customerId: String(customerParticipant?.userId || context.customerId),
-      customerName: context.customerName,
-      customerTier: context.customerTier,
-      agent,
-      subject: context.subject || 'Support inquiry',
-      category: context.category || 'General Support',
-      department: agent.department,
-      status: raw?.status === 'CLOSED' ? 'resolved' : raw?.status === 'ACTIVE' || raw?.status === 'ASSIGNED' ? 'active' : 'pending',
-      messages,
-      lastMessage: last?.text || (raw?.status === 'WAITING' ? 'Waiting for an available specialist' : 'Conversation opened'),
-      lastMessageTimestamp: last?.timestamp || (raw?.createdAt ? new Date(raw.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''),
-      unreadCount: 0,
-      createdAt: raw?.createdAt,
-    };
+  /**
+   * POST /api/support/conversations. The backend takes no body and decides
+   * assignment itself; WAITING (no staff free) is a successful creation.
+   */
+  static async sendTyping(
+  conversationId: string,
+  isTyping: boolean
+): Promise<void> {
+  const result = await apiRequest(
+    `/support/conversations/${encodeURIComponent(conversationId)}/typing`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ isTyping }),
+    }
+  );
+
+  if (!result.success) {
+    console.warn('Typing event failed:', result.error);
   }
+}
 
   static async createConversation(payload: {
     customerId: string;
     customerName: string;
     customerTier: string;
-    agent: SupportAgent;
+    agent?: SupportAgent;
+    staffList?: SupportAgent[];
     category: InquiryCategory;
     subject: string;
     initialMessage: string;
   }): Promise<ApiResponse<SupportConversation>> {
-    // Backend owns assignment. It currently ignores an explicitly selected agent.
-    const res = await apiRequest<any>('/support/conversations', { method: 'POST', body: JSON.stringify({}) });
+    const res = await apiRequest<any>('/support/conversations', { method: 'POST', body: {} });
     if (!res.success || !res.data?.id) return { success: false, error: res.error || 'Could not create conversation.' };
-    return { success: true, message: res.message,
-      data: this.normalizeConversation(res.data, payload) };
+    return {
+      success: true,
+      message: res.message,
+      data: normalizeConversation(res.data, {
+        customerId: payload.customerId,
+        customerName: payload.customerName,
+        customerTier: payload.customerTier,
+        staffList: payload.staffList,
+        subject: payload.subject,
+        category: payload.category,
+        viewerId: payload.customerId,
+      }),
+    };
   }
 
-  static async getConversations(context: {
-    customerId: string; customerName: string; customerTier: string; staffList: SupportAgent[];
-  }): Promise<ApiResponse<SupportConversation[]>> {
+  static async getConversations(context: ConversationContext & { staffList: SupportAgent[] }): Promise<ApiResponse<SupportConversation[]>> {
     const res = await apiRequest<any[]>('/support/conversations');
     if (!res.success || !Array.isArray(res.data)) return { success: false, error: res.error || 'Could not load conversations.' };
-    return { success: true, data: res.data.map((raw) => this.normalizeConversation(raw, context)) };
+    return { success: true, data: res.data.map((raw) => normalizeConversation(raw, { ...context, viewerId: context.customerId })) };
   }
 
-  static async getMessages(conversationId: string): Promise<ApiResponse<SupportMessage[]>> {
-    const res = await apiRequest<any[]>(`/support/conversations/${conversationId}/messages`);
-    if (!res.success || !Array.isArray(res.data)) return { success: false, error: res.error || 'Could not load messages.' };
-    return { success: true, data: res.data.map((raw) => this.normalizeMessage(raw, conversationId)) };
+  static async getMessages(
+  conversationId: string,
+  viewerId?: string
+): Promise<ApiResponse<SupportMessage[]>> {
+  const res = await apiRequest<any[]>(
+    `/support/conversations/${encodeURIComponent(conversationId)}/messages`
+  );
+
+  if (!res.success || !Array.isArray(res.data)) {
+    return {
+      success: false,
+      error: res.error || 'Could not load messages.',
+    };
   }
 
-  /** Backend persists then publishes `message:new` to Ably. No mock-success fallback. */
-  static async sendMessage(conversationId: string, message: SupportMessage): Promise<ApiResponse<SupportMessage>> {
-    const res = await apiRequest<any>(`/support/conversations/${conversationId}/messages`, {
-      method: 'POST', body: JSON.stringify({ content: message.text })
+  const messages = res.data.map((raw) =>
+    normalizeMessage(
+      raw,
+      conversationId,
+      viewerId,
+      'CUSTOMER'
+    )
+  );
+
+  return {
+    success: true,
+    data: mergeMessages([], messages),
+  };
+}
+
+  /** Backend persists, then publishes `message:new` to Ably. Body is exactly `{ content }`. */
+  static async sendMessage(conversationId: string, message: Pick<SupportMessage, 'text'>, viewerId?: string): Promise<ApiResponse<SupportMessage>> {
+    const res = await apiRequest<any>(`/support/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      body: { content: message.text },
     });
     if (!res.success || !res.data?.id) return { success: false, error: res.error || 'Message was not saved.' };
-    return { success: true, data: this.normalizeMessage(res.data, conversationId) };
+    return { success: true, data: normalizeMessage(res.data, conversationId, viewerId) };
   }
 
-  /**
-   * PATCH /api/support/conversations/:id
-   * Updates conversation status or internal staff notes.
-   */
-  static async updateConversation(
-    conversationId: string,
-    updates: Partial<Pick<SupportConversation, 'status' | 'internalNotes' | 'unreadCount'>>
-  ): Promise<ApiResponse<Partial<SupportConversation>>> {
-    const res = await apiRequest<SupportConversation>(`/support/conversations/${conversationId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(updates)
+  /** POST /api/support/conversations/:id/attachments (multipart field `file`). Also used for voice notes. */
+  static async uploadAttachment(conversationId: string, file: File | Blob, fileName: string, viewerId?: string): Promise<ApiResponse<SupportMessage>> {
+    const form = new FormData();
+    form.append('file', file, fileName);
+    const res = await apiRequest<any>(`/support/conversations/${encodeURIComponent(conversationId)}/attachments`, {
+      method: 'POST',
+      body: form,
     });
-
-    if (res.success && res.data) return res;
-    return { success: true, data: updates };
+    if (!res.success || !res.data?.id) return { success: false, error: res.error || 'Attachment was not saved.' };
+    return { success: true, data: normalizeMessage(res.data, conversationId, viewerId) };
   }
 
-  /**
-   * POST /api/support/conversations/:id/transfer
-   * Reassigns a conversation to another support staff specialist.
-   */
-  static async transferConversation(
-    conversationId: string,
-    targetStaffId: string,
-    note?: string
-  ): Promise<ApiResponse<{ conversationId: string; targetStaffId: string }>> {
-    const res = await apiRequest<{ conversationId: string; targetStaffId: string }>(
-      `/support/conversations/${conversationId}/transfer`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ targetStaffId, note })
-      }
-    );
-
-    if (res.success && res.data) return res;
-    return { success: true, data: { conversationId, targetStaffId } };
+  /** GET /api/support/attachments/:id/url -> short-lived (60s) signed URL. Fetch on demand; never cache. */
+  static async getAttachmentUrl(attachmentId: string): Promise<ApiResponse<{ url: string; fileName: string; mimeType: string }>> {
+    const res = await apiRequest<any>(`/support/attachments/${encodeURIComponent(attachmentId)}/url`);
+    if (!res.success || !res.data?.url) return { success: false, error: res.error || 'Attachment is unavailable.' };
+    return { success: true, data: res.data };
   }
 
-  /**
-   * PATCH /api/support/staff/:id/availability
-   * Updates staff desk availability (online | busy | away | offline).
-   */
-  static async updateStaffAvailability(
-    staffId: string,
-    status: StaffAvailability
-  ): Promise<ApiResponse<{ staffId: string; status: StaffAvailability }>> {
-    const res = await apiRequest<{ staffId: string; status: StaffAvailability }>(
-      `/support/staff/${staffId}/availability`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ status })
-      }
-    );
+  /** POST /api/support/conversations/:id/typing -> Ably `typing` event. */
+  static async setTyping(conversationId: string, isTyping: boolean): Promise<ApiResponse<void>> {
+    return apiRequest<void>(`/support/conversations/${encodeURIComponent(conversationId)}/typing`, {
+      method: 'POST',
+      body: { isTyping },
+    });
+  }
 
-    if (res.success && res.data) return res;
-    return { success: true, data: { staffId, status } };
+  /** Receipts. Backend rejects own/unknown ids and >100 ids, so callers pass only other people's messages. */
+  static async sendReceipts(conversationId: string, type: 'delivered' | 'read', messageIds: string[]): Promise<ApiResponse<any[]>> {
+    const ids = [...new Set(messageIds)].slice(0, 100);
+    if (!ids.length) return { success: true, data: [] };
+    return apiRequest<any[]>(`/support/conversations/${encodeURIComponent(conversationId)}/receipts/${type}`, {
+      method: 'POST',
+      body: { messageIds: ids },
+    });
+  }
+
+  /** PATCH /api/support/conversations/:id/close. 409 (already closed) is treated as closed. */
+  static async closeConversation(conversationId: string): Promise<ApiResponse<{ alreadyClosed?: boolean }>> {
+    const res = await apiRequest<any>(`/support/conversations/${encodeURIComponent(conversationId)}/close`, { method: 'PATCH' });
+    if (res.success) return { success: true, data: {} };
+    if (typeof res.error === 'object' && res.error?.status === 409) return { success: true, data: { alreadyClosed: true } };
+    return { success: false, error: res.error };
   }
 
   /**

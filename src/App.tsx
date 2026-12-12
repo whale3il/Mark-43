@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   INITIAL_ACCOUNTS,
   INITIAL_TRANSACTIONS,
@@ -50,9 +50,15 @@ import { BankingService } from './services/bankingService';
 import { SupportService } from './services/supportService';
 import { getSupportStaffDirectory } from './services/supportStaffDirectoryService';
 import { realtimeClient } from './services/realtimeClient';
+import { mergeMessages } from './services/supportNormalizers';
+import { createInboxRealtime } from './services/ablyService';
+import { buildApiUrl } from './services/apiClient';
+import { customerCallManager, setCustomerPeerNameResolver } from './services/customerCallService';
+import { CallOverlay } from './components/support/CallOverlay';
 import { AuthUser } from './types/auth';
 import { CheckCircle2, Menu, X, Sun, Moon, LogOut } from 'lucide-react';
 import { supabase } from '../src/lib/supbase';
+import PrivyAuthBridge from './components/PrivyAuthBridge';
 
 export default function App() {
   // Customer navigation
@@ -61,7 +67,6 @@ export default function App() {
   const [maskBalance, setMaskBalance] = useState<boolean>(false);
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('aureus_theme');
@@ -105,27 +110,117 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   // Backend-backed customer inbox. Never substitute simulated conversations.
+  // The list endpoint only returns each conversation's last message, so refreshes MERGE into
+  // existing state (keeping loaded history) instead of replacing it. There is no global
+  // assignment channel, so assignment/closure changes are picked up by periodic refresh.
+  const customerName = `${currentUser?.firstName || ''} ${currentUser?.lastName || ''}`.trim() || 'Private Client';
+  const customerTierForSupport = currentUser?.clientTier || 'STANDARD';
+  const staffListRef = useRef<SupportAgent[]>([]);
+  staffListRef.current = staffList;
+  const refreshSupportRef = useRef<null | (() => Promise<void>)>(null);
+  const supportConversationsRef = useRef<SupportConversation[]>([]);
+  supportConversationsRef.current = supportConversations;
   useEffect(() => {
     if (!currentUser?.id) return;
+    const userId = currentUser.id;
     let cancelled = false;
-    void SupportService.getConversations({
-      customerId: currentUser.id,
-      customerName: `${currentUser.firstName || ''} ${currentUser.lastName || ''}`.trim() || 'Private Client',
-      customerTier: currentUser.clientTier || 'STANDARD',
-      staffList,
-    }).then((response) => {
+    const refresh = async () => {
+      const response = await SupportService.getConversations({
+        customerId: userId,
+        customerName,
+        customerTier: customerTierForSupport,
+        staffList: staffListRef.current,
+      });
       if (cancelled) return;
-      if (response.success && response.data) setSupportConversations(response.data);
-      else console.error('Could not load customer support inbox:', response.error);
+      if (!(response.success && response.data)) {
+        console.error('Could not load customer support inbox:', response.error);
+        return;
+      }
+      const fetched = response.data;
+      setSupportConversations((prev) => {
+        const known = new Map(prev.map((c) => [c.id, c]));
+        const merged = fetched.map((next) => {
+          const old = known.get(next.id);
+          if (!old) return next;
+          return {
+            ...old,
+            ...next,
+            // keep subject/category the customer typed and any loaded history
+            subject: old.subject !== 'Support inquiry' ? old.subject : next.subject,
+            category: old.category,
+            messages: mergeMessages(old.messages, next.messages),
+            historyLoaded: old.historyLoaded,
+            // Unread is persisted server-side (receipts); the list endpoint is authoritative.
+            unreadCount: next.unreadCount,
+          };
+        });
+        // Keep conversations created locally that the server list does not include yet.
+        const fetchedIds = new Set(fetched.map((c) => c.id));
+        const localOnly = prev.filter((c) => !fetchedIds.has(c.id) && c.id);
+        return [...merged, ...localOnly];
+      });
+    };
+    refreshSupportRef.current = refresh;
+    void refresh();
+    // Push (inbox channel) drives updates; this slow poll is only a safety net.
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') void refresh();
+    }, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      refreshSupportRef.current = null;
+    };
+  }, [currentUser?.id, staffList.length]);
+
+  // Private realtime inbox: assignment, closure, new messages and incoming calls reach the customer
+  // wherever they are in the app, without a manual refresh.
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    customerCallManager.setSelf(currentUser.id);
+    const inbox = createInboxRealtime({
+      userId: currentUser.id,
+      tokenUrl: buildApiUrl('/ably/token'),
+      portal: 'customer',
+      onEvent: (name, data) => {
+        if (name.startsWith('call:')) {
+          customerCallManager.handleInboxEvent(name, data);
+          return;
+        }
+        // conversation:assigned | updated | closed | message
+        void refreshSupportRef.current?.();
+      },
+      onResync: () => void refreshSupportRef.current?.(),
     });
-    return () => { cancelled = true; };
-  }, [currentUser?.id, staffList]);
+    inbox.start();
+    return () => inbox.stop();
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    setCustomerPeerNameResolver(
+      (conversationId) =>
+        supportConversationsRef.current.find((c) => c.id === conversationId)?.agent.name || 'Your specialist'
+    );
+  }, []);
+
+  // Staff availability/capacity changes have no push channel: refresh the directory periodically.
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void getSupportStaffDirectory().then((res) => {
+        if (res.success && res.data) setStaffList(res.data);
+      });
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [currentUser?.id]);
 
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
     async function restoreSession() {
+      if (!supabase) return;
       try {
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
@@ -217,7 +312,7 @@ const customer = await AuthService.getCurrentUser();
 
   // Retains existing sign-out approach, including Supabase signOut and AuthService.logout.
   const handleLogout = () => {
-    void supabase.auth.signOut();
+    void supabase?.auth.signOut();
     void AuthService.logout();
     localStorage.removeItem('whales_token');
     setCurrentUser(null);
@@ -535,8 +630,21 @@ const customer = await AuthService.getCurrentUser();
     }
   };
 
+  const withPrivy = (content: React.ReactNode) => (
+    <>
+      {!authLoading && currentUser?.id && (
+        <PrivyAuthBridge
+          key={currentUser.id}
+          customerId={currentUser.id}
+          authReady={true}
+        />
+      )}
+      {content}
+    </>
+  );
+
   if (authLoading) {
-    return (
+    return withPrivy(
       <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-neutral-100">
         <p className="text-neutral-400">Checking authentication session...</p>
       </div>
@@ -545,7 +653,7 @@ const customer = await AuthService.getCurrentUser();
 
   if (!currentUser) {
     if (authMode === 'signup') {
-      return (
+      return withPrivy(
         <SignUpView
           onSuccess={(user) => {
             setCurrentUser(user);
@@ -561,7 +669,7 @@ const customer = await AuthService.getCurrentUser();
       );
     }
 
-    return (
+    return withPrivy(
       <LoginView
         onSuccess={(user) => {
           setCurrentUser(user);
@@ -579,7 +687,7 @@ const customer = await AuthService.getCurrentUser();
 
   const isSupportWorkspace = activeTab === 'support' && !isDesignMode;
 
-  return (
+  return withPrivy(
     <div className={`h-dvh flex flex-col overflow-hidden ${theme === 'light' ? 'bg-slate-50 text-slate-900' : 'bg-neutral-950 text-neutral-100'} font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-300 transition-colors duration-200`}>
       {/* Customer Support gets the full viewport height without the header. */}
       {!isSupportWorkspace && (
@@ -726,18 +834,20 @@ const customer = await AuthService.getCurrentUser();
             <DesignSpecView onReturnToApp={() => setIsDesignMode(false)} />
           ) : (
             <>
-              {activeTab === 'dashboard' && (
-                <DashboardView
-                  accounts={accounts}
-                  transactions={transactions}
-                  bills={bills}
-                  maskBalance={maskBalance}
-                  currency={currency}
-                  onOpenTransfer={() => setActiveTab('transfers')}
-                  onSelectTransaction={(tx) => setSelectedTransaction(tx)}
-                  onNavigateTab={(tab) => setActiveTab(tab)}
-                  onPayBillQuick={handlePayBill}
-                />
+             {activeTab === 'dashboard' && (
+                <div className="space-y-6">
+                  <DashboardView
+                    accounts={accounts}
+                    transactions={transactions}
+                    bills={bills}
+                    maskBalance={maskBalance}
+                    currency={currency}
+                    onOpenTransfer={() => setActiveTab('transfers')}
+                    onSelectTransaction={(tx) => setSelectedTransaction(tx)}
+                    onNavigateTab={(tab) => setActiveTab(tab)}
+                    onPayBillQuick={handlePayBill}
+                  />
+                </div>
               )}
 
               {activeTab === 'accounts' && (
@@ -755,6 +865,7 @@ const customer = await AuthService.getCurrentUser();
 
               {activeTab === 'transfers' && (
                 <TransfersView
+                  customerId={currentUser.id}
                   accounts={accounts}
                   beneficiaries={beneficiaries}
                   currency={currency}
@@ -853,6 +964,8 @@ const customer = await AuthService.getCurrentUser();
           onCreateAccount={handleCreateAccount}
         />
       )}
+
+      <CallOverlay manager={customerCallManager} theme={theme} />
 
       {showProfileModal && currentUser && (
         <UserProfileModal

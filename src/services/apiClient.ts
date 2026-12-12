@@ -1,4 +1,23 @@
-export const API_BASE_URL = 'http://localhost:5000/api';
+/**
+ * Backend base URL. Uses the same variable as the Staff Portal (VITE_API_URL)
+ * so both portals always talk to the same Express server. Accepts either the
+ * origin ("http://localhost:5000") or the full API root (".../api").
+ * Defaults to the local Express server.
+ */
+function resolveApiBaseUrl(): string {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const raw = String(env?.VITE_API_URL || env?.VITE_API_BASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!raw) return 'http://localhost:5000/api';
+  return raw.endsWith('/api') ? raw : `${raw}/api`;
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+
+export function buildApiUrl(endpoint: string): string {
+  return `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+}
 
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -8,6 +27,8 @@ export interface ApiResponse<T = any> {
     code: string;
     message: string;
     field?: string;
+    /** HTTP status when the failure came from an HTTP response. */
+    status?: number;
   } | string;
 }
 
@@ -19,7 +40,7 @@ export async function apiRequest<T = any>(
   endpoint: string,
   options: ApiRequestOptions = {}
 ): Promise<ApiResponse<T>> {
-  const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+  const url = buildApiUrl(endpoint);
 
   const headers = new Headers(options.headers || {});
 
@@ -45,6 +66,8 @@ export async function apiRequest<T = any>(
   }
 
   headers.set('Accept', 'application/json');
+  // Tells shared support routes which session (customer vs staff) this portal is acting as.
+  headers.set('X-WhalesVault-Portal', 'customer');
 
   try {
     const response = await fetch(url, {
@@ -79,6 +102,8 @@ export async function apiRequest<T = any>(
               : result?.error?.message ||
                 result?.message ||
                 `Request failed with status ${response.status}`,
+
+          status: response.status,
         },
       };
     }

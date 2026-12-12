@@ -2,13 +2,11 @@ import {
   AuthUser,
   UserRegistrationPayload,
   LoginPayload,
-  GoogleAuthPayload,
   ForgotPasswordPayload,
   VerifyEmailPayload,
   AuthApiResponse
 } from '../types/auth';
 import { apiRequest } from './apiClient';
-import { USER_PROFILE } from '../data/mockData';
 
 // Helper function to safely extract error message as a string
 function formatErrorMessage(error: any): string | undefined {
@@ -127,7 +125,7 @@ export class AuthService {
   static async googleSignIn(accessToken: string) {
     const res = await apiRequest<any>('/auth/google', {
       method: 'POST',
-      body: { accessToken },
+      body: JSON.stringify({ accessToken }),
     });
 
     if (res.success && res.data) {
@@ -199,31 +197,5 @@ static async syncGoogleUser(
    */
   static async logout(): Promise<void> {
     await apiRequest('/auth/logout', { method: 'POST' });
-  }
-
-  /**
-   * Pure frontend demo user helper
-   */
-  static getDemoUser(): AuthUser {
-    return {
-      id: 'usr-demo-alexander',
-      firstName: 'Alexander',
-      lastName: 'Wright',
-      username: 'alexander_wright',
-      name: USER_PROFILE.name,
-      email: USER_PROFILE.email,
-      phone: USER_PROFILE.phone,
-      title: USER_PROFILE.title,
-      clientTier: USER_PROFILE.clientTier,
-      kycLevel: 'Tier 3 (BVN & ID Verified)',
-      hasTransactionPin: true,
-      pinMasked: '••••',
-      primaryAccountNumber: '8940 3120 4821',
-      accountNumberMasked: USER_PROFILE.accountNumberMasked,
-      memberSince: USER_PROFILE.memberSince,
-      avatarUrl: USER_PROFILE.avatarUrl,
-      emailVerified: true,
-      relationshipManager: USER_PROFILE.relationshipManager
-    };
   }
 }

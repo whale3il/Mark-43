@@ -165,7 +165,8 @@ export const STAFF_CONFIG = {
 
       tickets: '/support/tickets',
 
-      // cannedResponses: '/support/canned-responses'
+      // No backend route yet: requests 404 and the UI shows no templates.
+      cannedResponses: '/support/canned-responses',
 
       aiAssist: '/ai/assist',
 

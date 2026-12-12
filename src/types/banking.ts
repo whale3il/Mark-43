@@ -31,6 +31,9 @@ export interface Transaction {
   paymentMethod: string;
   referenceNumber: string;
   notes?: string;
+  /** Real-record display fields (set for WhalesVault ledger records). */
+  assetLabel?: string;
+  statusLabel?: string;
 }
 
 export interface Beneficiary {

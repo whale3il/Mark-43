@@ -36,7 +36,9 @@ export const TransactionReceiptModal: React.FC<TransactionReceiptModalProps> = (
 
   const isInflow = transaction.amount > 0;
   const absAmount = Math.abs(transaction.amount);
-  const symbol = currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'CHF' ? 'CHF ' : currency === 'NGN' ? '₦' : '$';
+  // Real WhalesVault records carry their own asset; never relabel NGN/USDC as the display currency.
+  const assetLabel = transaction.assetLabel;
+  const symbol = assetLabel === 'NGN' ? '₦' : assetLabel === 'USDC' ? '' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'CHF' ? 'CHF ' : currency === 'NGN' ? '₦' : '$';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -60,7 +62,7 @@ export const TransactionReceiptModal: React.FC<TransactionReceiptModalProps> = (
             {isInflow ? 'CREDIT / INFLOW' : 'DEBIT / OUTFLOW'}
           </div>
           <div className={`text-3xl font-bold font-sans mt-1 tabular-nums ${isInflow ? 'text-emerald-400' : 'text-neutral-100'}`}>
-            {isInflow ? '+' : '-'}{symbol}{absAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            {isInflow ? '+' : '-'}{symbol}{absAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: assetLabel === 'USDC' ? 6 : 2 })}{assetLabel === 'USDC' ? ' USDC' : ''}
           </div>
           <div className="text-xs text-neutral-300 font-medium mt-1">
             {transaction.merchant}
@@ -97,7 +99,7 @@ export const TransactionReceiptModal: React.FC<TransactionReceiptModalProps> = (
           <div className="flex items-center justify-between text-neutral-400">
             <span>Settlement Status</span>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 capitalize">
-              {transaction.status}
+              {transaction.statusLabel ?? transaction.status}
             </span>
           </div>
 

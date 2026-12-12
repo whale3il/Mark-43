@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   MessageSquare,
   Send,
@@ -31,7 +31,9 @@ import {
   TicketPriority,
   InquiryCategory
 } from '../types/support';
-import { ablyService } from '../services/ablyService';
+import { ablyService, RealtimeState } from '../services/ablyService';
+// import { customerCallManager } from '../services/customerCallService';
+import { customerCallManager } from '../services/customerCallService';
 import { SupportService } from '../services/supportService';
 import { CustomerWelcomeModal } from './support/CustomerWelcomeModal';
 import { AiChatWorkspace } from './support/AiChatWorkspace';
@@ -70,6 +72,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
 
   // Navigation between Live Chat Desk, AI Concierge Room, and Formal Tickets Register
   const [activeSubTab, setActiveSubTab] = useState<'chat' | 'ai-chat' | 'tickets'>('chat');
+ 
 
   // Support Inner Sidebar: expanded by default, manual collapse/expand toggle (no hover)
   const [isInnerSidebarCollapsed, setIsInnerSidebarCollapsed] = useState<boolean>(false);
@@ -127,10 +130,11 @@ export const SupportView: React.FC<SupportViewProps> = ({
       setSelectedConversationId(customerConversations[0].id);
     }
   }, [customerConversations, selectedConversationId]);
+  
 
   const activeConversation =
     customerConversations.find((c) => c.id === selectedConversationId) || customerConversations[0];
-
+  const activeIsClosed = activeConversation?.status === 'resolved';
   const staff = propStaffList || [];
 
   // Search & Filters
@@ -140,6 +144,10 @@ export const SupportView: React.FC<SupportViewProps> = ({
   // Modals & Inputs
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
   const [inputText, setInputText] = useState('');
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingSentRef = useRef<number>(0);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [isClosingSession, setIsClosingSession] = useState(false);
   const [isAgentTyping, setIsAgentTyping] = useState(false);
   const [typingAgentName, setTypingAgentName] = useState('');
 
@@ -159,7 +167,94 @@ export const SupportView: React.FC<SupportViewProps> = ({
   const [newTicketDesc, setNewTicketDesc] = useState('');
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordingSecondsRef = useRef(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const inquiryInFlightRef = useRef(false);
+
+  // Clear the pending typing timeout when switching conversations or leaving this view.
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
+      lastTypingSentRef.current = 0;
+    };
+  }, [selectedConversationId]);
+
+  const upsertMessages = (
+  conversationId: string,
+  messages: SupportMessage[],
+  options?: { dropTemp?: string }
+) => {
+  setConversations((prev) =>
+    prev.map((conversation) => {
+      if (conversation.id !== conversationId) return conversation;
+
+      const existing = options?.dropTemp
+        ? conversation.messages.filter((m) => m.id !== options.dropTemp)
+        : conversation.messages;
+
+      const messageMap = new Map(
+        existing.map((m) => [m.id, m] as const)
+      );
+
+      for (const incoming of messages) {
+        const previous = messageMap.get(incoming.id);
+
+        messageMap.set(
+          incoming.id,
+          previous
+            ? {
+                ...previous,
+                ...incoming,
+                attachment: incoming.attachment ?? previous.attachment,
+                voiceNote: incoming.voiceNote ?? previous.voiceNote,
+                text: incoming.text || previous.text,
+              }
+            : incoming
+        );
+      }
+
+      const merged = Array.from(messageMap.values()).sort(
+        (a, b) =>
+          (a.createdAt || '').localeCompare(b.createdAt || '')
+      );
+
+      const lastMessage = merged[merged.length - 1];
+
+      return {
+        ...conversation,
+        messages: merged,
+        ...(lastMessage
+          ? {
+              lastMessage:
+                lastMessage.text ||
+                lastMessage.attachment?.name ||
+                (lastMessage.voiceNote ? 'Voice note' : ''),
+              lastMessageTimestamp: lastMessage.timestamp,
+            }
+          : {}),
+      };
+    })
+  );
+};
+
+  const patchConversation = (conversationId: string, update: (conversation: SupportConversation) => SupportConversation) => {
+    setConversations((prev) => prev.map((conversation) =>
+      conversation.id === conversationId ? update(conversation) : conversation
+    ));
+  };
+
+  const formatClock = (date: Date) => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const voiceFileName = (seconds: number, mimeType: string) => {
+    const extension = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
+    return `voice-note-${seconds}s.${extension}`;
+  };
 
   useEffect(() => {
     return () => {
@@ -191,25 +286,16 @@ export const SupportView: React.FC<SupportViewProps> = ({
       }
     });
 
-    const unsubMessages = ablyService.subscribeToMessages(activeConversation.id, (newMsg) => {
-      setConversations((prev) => {
-        const target = prev.find((c) => c.id === activeConversation.id);
-        if (!target || target.messages.some((m) => m.id === newMsg.id)) return prev;
-        const nextList = prev.map((c) =>
-          c.id === activeConversation.id
-            ? {
-                ...c,
-                messages: [...c.messages, newMsg],
-                lastMessage: newMsg.text,
-                lastMessageTimestamp: newMsg.timestamp
-              }
-            : c
-        );
-        return nextList;
-      });
-    });
 
-    const unsubTyping = ablyService.subscribeToTyping(activeConversation.id, (userId, typing, name) => {
+    const unsubMessages = ablyService.subscribeToMessages(
+  activeConversation.id,
+  (newMsg) => {
+    upsertMessages(activeConversation.id, [newMsg]);
+  }
+);
+
+    const unsubTyping = ablyService.subscribeToTyping(activeConversation.id, (...args: any[]) => {
+      const [userId, typing, name] = args as [string, boolean, string?];
       if (userId !== customerId) {
         setIsAgentTyping(typing);
         if (name) setTypingAgentName(name);
@@ -236,18 +322,55 @@ export const SupportView: React.FC<SupportViewProps> = ({
   };
 
   // Load persisted history whenever the selected conversation changes.
-  useEffect(() => {
-    if (!activeConversation?.id) return;
-    const id = activeConversation.id;
-    let cancelled = false;
-    void SupportService.getMessages(id).then((result) => {
-      if (cancelled || !result.success || !result.data) return;
-      setConversations((prev) => prev.map((conv) =>
-        conv.id === id ? { ...conv, messages: result.data! } : conv
-      ));
-    });
-    return () => { cancelled = true; };
-  }, [activeConversation?.id]);
+useEffect(() => {
+  if (!activeConversation?.id) return;
+
+  const id = activeConversation.id;
+  let cancelled = false;
+
+  void SupportService.getMessages(id, customerId).then((result) => {
+    if (cancelled || !result.success || !result.data) return;
+
+    setConversations((prev) =>
+      prev.map((conv) => {
+        if (conv.id !== id) return conv;
+
+        const messageMap = new Map(
+          conv.messages.map((msg) => [msg.id, msg] as const)
+        );
+
+        for (const incoming of result.data!) {
+          const existing = messageMap.get(incoming.id);
+
+          messageMap.set(
+            incoming.id,
+            existing
+              ? {
+                  ...existing,
+                  ...incoming,
+                  attachment: incoming.attachment ?? existing.attachment,
+                  voiceNote: incoming.voiceNote ?? existing.voiceNote,
+                  text: incoming.text || existing.text,
+                }
+              : incoming
+          );
+        }
+
+        return {
+          ...conv,
+          messages: Array.from(messageMap.values()).sort(
+            (a, b) =>
+              (a.createdAt || '').localeCompare(b.createdAt || '')
+          ),
+        };
+      })
+    );
+  });
+
+  return () => {
+    cancelled = true;
+  };
+}, [activeConversation?.id, customerId]);
 
   // Mark conversation as read on select
   const handleSelectConversation = (id: string) => {
@@ -256,7 +379,6 @@ export const SupportView: React.FC<SupportViewProps> = ({
     const target = conversations.find((c) => c.id === id);
     if (target && target.unreadCount > 0) {
       updateConversationInState({ ...target, unreadCount: 0 });
-      SupportService.updateConversation(id, { unreadCount: 0 });
     }
   };
 
@@ -264,159 +386,262 @@ export const SupportView: React.FC<SupportViewProps> = ({
   const handleSelectStaffMember = (_agent: SupportAgent) => {
     setShowWelcomeModal(true);
   };
+  const handleCustomerTyping = (value: string) => {
+  setInputText(value);
 
+  if (!activeConversation) return;
+
+  const conversationId = activeConversation.id;
+
+  if (typingTimeoutRef.current) {
+    clearTimeout(typingTimeoutRef.current);
+  }
+
+  if (!value.trim()) {
+    lastTypingSentRef.current = 0;
+    void SupportService.sendTyping(conversationId, false);
+    return;
+  }
+
+  const now = Date.now();
+
+  if (now - lastTypingSentRef.current >= 1000) {
+    lastTypingSentRef.current = now;
+    void SupportService.sendTyping(conversationId, true);
+  }
+
+  typingTimeoutRef.current = setTimeout(() => {
+    lastTypingSentRef.current = 0;
+    void SupportService.sendTyping(conversationId, false);
+  }, 2500);
+};
   // Send Message from Customer
-  const handleSendMessage = async (e?: React.FormEvent) => {
+  const handleSendMessage = async (e?: React.SyntheticEvent<HTMLFormElement>) => {
     if (e) e.preventDefault();
-    if (!inputText.trim() || !activeConversation) return;
+    if (!inputText.trim() || !activeConversation || activeIsClosed) return;
 
-    const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const convId = activeConversation.id;
     const userPrompt = inputText.trim();
-
-    const newMsg: SupportMessage = {
-      id: `m-${Date.now()}`,
-      conversationId: activeConversation.id,
+    const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const now = new Date();
+    const optimistic: SupportMessage = {
+      id: tempId,
+      conversationId: convId,
       sender: 'customer',
+      senderId: customerId,
       text: userPrompt,
-      timestamp: timeNow,
-      status: 'sent'
+      timestamp: formatClock(now),
+      createdAt: now.toISOString(),
+      status: 'sent',
+      pending: true,
     };
 
     setInputText('');
+    if (typingTimeoutRef.current) {
+      clearTimeout(typingTimeoutRef.current);
+    }
 
-    const updated: SupportConversation = {
-      ...activeConversation,
-      messages: [...activeConversation.messages, newMsg],
-      lastMessage: newMsg.text,
-      lastMessageTimestamp: timeNow,
-      unreadCount: 0
-    };
-    updateConversationInState(updated);
+    lastTypingSentRef.current = 0;
+    void SupportService.sendTyping(convId, false);
+    setComposerError(null);
+    upsertMessages(convId, [optimistic]);
 
-    // The backend persists the message and publishes its Ably event.
-    // Do not publish the same message directly from the browser.
-    try {
-      const result = await SupportService.sendMessage(activeConversation.id, newMsg);
-      if (!result.success) {
-        setConversations((prev) =>
-          prev.map((conversation) =>
-            conversation.id === activeConversation.id
-              ? {
-                  ...conversation,
-                  messages: conversation.messages.filter((message) => message.id !== newMsg.id)
-                }
-              : conversation
-          )
-        );
-        setInputText(userPrompt);
-        console.error('Support message was not saved:', result.error);
-      } else if (result.data) {
-        const persisted = result.data;
-        setConversations((prev) => prev.map((conv) => {
-          if (conv.id !== activeConversation.id) return conv;
-          const withoutTemporary = conv.messages.filter((msg) => msg.id !== newMsg.id && msg.id !== persisted.id);
-          return { ...conv, messages: [...withoutTemporary, persisted], lastMessage: persisted.text, lastMessageTimestamp: persisted.timestamp };
-        }));
-      }
-    } catch (error) {
-      setConversations((prev) =>
-        prev.map((conversation) =>
-          conversation.id === activeConversation.id
-            ? {
-                ...conversation,
-                messages: conversation.messages.filter((message) => message.id !== newMsg.id)
-              }
-            : conversation
-        )
-      );
+    const result = await SupportService.sendMessage(convId, { text: userPrompt }, customerId);
+    if (result.success && result.data) {
+      // Replaces the optimistic row; if the Ably echo already arrived the merge is a no-op.
+      upsertMessages(convId, [result.data], { dropTemp: tempId });
+    } else {
+      patchConversation(convId, (c) => ({ ...c, messages: c.messages.filter((m) => m.id !== tempId) }));
       setInputText(userPrompt);
-      console.error('Failed to send support message:', error);
+      setComposerError(typeof result.error === 'string' ? result.error : result.error?.message || 'Message could not be sent.');
     }
   };
 
-  // Voice note recording
+
+  // Files and recorded voice notes both use POST /support/conversations/:id/attachments.
+  const sendFile = async (file: File | Blob, fileName: string) => {
+    if (!activeConversation || activeIsClosed) return;
+    const convId = activeConversation.id;
+    setComposerError(null);
+    const result = await SupportService.uploadAttachment(convId, file, fileName, customerId);
+    if (result.success && result.data) upsertMessages(convId, [result.data]);
+    else setComposerError(typeof result.error === 'string' ? result.error : result.error?.message || 'Attachment could not be sent.');
+  };
+
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setComposerError('Files must be 10 MB or smaller.');
+      return;
+    }
+    await sendFile(file, file.name);
+  };
+
+  // Real voice recording (MediaRecorder). Nothing is sent unless audio was actually captured.
   const handleToggleVoiceRecording = async () => {
-    if (!isRecordingVoice) {
-      setIsRecordingVoice(true);
-      setRecordingSeconds(0);
-      recordingTimerRef.current = setInterval(() => {
-        setRecordingSeconds((prev) => prev + 1);
-      }, 1000);
-    } else {
+    if (isRecordingVoice) {
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       setIsRecordingVoice(false);
-
-      if (recordingSeconds >= 1 && activeConversation) {
-        const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const voiceMsg: SupportMessage = {
-          id: `m-voice-${Date.now()}`,
-          conversationId: activeConversation.id,
-          sender: 'customer',
-          text: `Voice dispatch (${recordingSeconds}s)`,
-          timestamp: timeNow,
-          status: 'sent',
-          voiceNote: {
-            durationSeconds: recordingSeconds,
-            waveform: [40, 80, 60, 100, 70, 50, 90, 80, 60, 40, 65, 85, 50, 30]
-          }
-        };
-
-        await SupportService.sendMessage(activeConversation.id, voiceMsg);
-        ablyService.publishMessage(activeConversation.id, voiceMsg);
-        updateConversationInState({
-          ...activeConversation,
-          messages: [...activeConversation.messages, voiceMsg],
-          lastMessage: `Voice note (${recordingSeconds}s)`,
-          lastMessageTimestamp: timeNow
-        });
-      }
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+    if (!activeConversation || activeIsClosed) return;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setComposerError('Voice recording is not supported in this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferred = ['audio/webm', 'audio/ogg', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
+      const convId = activeConversation.id;
+      audioChunksRef.current = [];
+      recordingSecondsRef.current = 0;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const mime = (recorder.mimeType || preferred || 'audio/webm').split(';')[0];
+        const seconds = recordingSecondsRef.current;
+        const blob = new Blob(audioChunksRef.current, { type: mime });
+        audioChunksRef.current = [];
+        if (seconds < 1 || blob.size === 0) return;
+        if (convId !== activeConversation.id) return;
+        void sendFile(blob, voiceFileName(seconds, mime));
+      };
+      recorder.start();
+      mediaRecorderRef.current = recorder;
+      setRecordingSeconds(0);
+      setIsRecordingVoice(true);
+      recordingTimerRef.current = setInterval(() => {
+        recordingSecondsRef.current += 1;
+        setRecordingSeconds(recordingSecondsRef.current);
+      }, 1000);
+    } catch {
+      setComposerError('Microphone permission was denied or no microphone is available.');
     }
   };
 
-  // New Inquiry Flow: accept WAITING as a created conversation; no fake staff assignment.
+  // Attachments are fetched through a 60-second signed URL, only when the user opens them.
+  const handleOpenAttachment = async (attachmentId?: string) => {
+    if (!attachmentId) return;
+    const res = await SupportService.getAttachmentUrl(attachmentId);
+    if (res.success && res.data) window.open(res.data.url, '_blank', 'noopener,noreferrer');
+    else setComposerError(typeof res.error === 'string' ? res.error : res.error?.message || 'Attachment is unavailable.');
+  };
+
+  const handlePlayVoice = async (msg: SupportMessage) => {
+    if (playingVoiceId === msg.id) {
+      audioRef.current?.pause();
+      setPlayingVoiceId(null);
+      return;
+    }
+    const attachmentId = msg.voiceNote?.attachmentId;
+    if (!attachmentId) return;
+    const res = await SupportService.getAttachmentUrl(attachmentId);
+    if (!res.success || !res.data) {
+      setComposerError(typeof res.error === 'string' ? res.error : res.error?.message || 'Voice note is unavailable.');
+      return;
+    }
+    audioRef.current?.pause();
+    const audio = new Audio(res.data.url);
+    audio.onended = () => setPlayingVoiceId(null);
+    audio.onerror = () => setPlayingVoiceId(null);
+    audioRef.current = audio;
+    setPlayingVoiceId(msg.id);
+    void audio.play().catch(() => setPlayingVoiceId(null));
+  };
+
+  // PATCH /support/conversations/:id/close. History is kept; the conversation stops counting as active.
+ const handleStartCall = async (type: 'AUDIO' | 'VIDEO') => {
+  if (!activeConversation || activeIsClosed) return;
+
+  if (
+    activeConversation.status !== 'active' ||
+    !activeConversation.assignedStaffId
+  ) {
+    setComposerError(
+      'Calls are available once a specialist has been assigned.'
+    );
+    return;
+  }
+
+  setComposerError(null);
+
+  try {
+    await customerCallManager.startCall(
+      activeConversation.id,
+      type,
+      activeConversation.agent.name || 'Support Specialist'
+    );
+  } catch (error) {
+    console.error('Customer call initiation failed:', error);
+
+    setComposerError(
+      'Unable to initiate the call. Please try again.'
+    );
+  }
+};
+
+  const handleCloseSession = async () => {
+    if (!activeConversation || activeIsClosed || isClosingSession) return;
+    if (typeof window !== 'undefined' && !window.confirm('End this support session? You can still read the history afterwards.')) return;
+    const convId = activeConversation.id;
+    setIsClosingSession(true);
+    const res = await SupportService.closeConversation(convId);
+    setIsClosingSession(false);
+    if (res.success) {
+      patchConversation(convId, (c) => ({ ...c, status: 'resolved', closedAt: new Date().toISOString() }));
+    } else {
+      setComposerError(typeof res.error === 'string' ? res.error : res.error?.message || 'Could not close the session.');
+    }
+  };
+
+  // New Inquiry Flow: WAITING is a successful creation. The backend alone decides assignment;
+  // the specialist chosen in the form is a preference and is never shown as an assignment.
   const handleStartInquiry = async (params: {
     category: InquiryCategory;
     subject: string;
     initialMessage: string;
     agentId: string;
   }): Promise<boolean> => {
-    const targetAgent = staff.find((s) => s.id === params.agentId) || staff[0];
-    if (!targetAgent || !currentCustomer?.id) return false;
-
-    const result = await SupportService.createConversation({
-      customerId, customerName, customerTier,
-      agent: targetAgent,
-      category: params.category,
-      subject: params.subject,
-      initialMessage: params.initialMessage,
-    });
-    if (!result.success || !result.data) {
-      console.error('Creating support conversation failed:', result.error);
-      return false;
+    if (!currentCustomer?.id || inquiryInFlightRef.current) return false;
+    inquiryInFlightRef.current = true;
+    try {
+      const result = await SupportService.createConversation({
+        customerId, customerName, customerTier,
+        staffList: staff,
+        category: params.category,
+        subject: params.subject,
+        initialMessage: params.initialMessage,
+      });
+      if (!result.success || !result.data) {
+        console.error('Creating support conversation failed:', result.error);
+        return false;
+      }
+      const created = result.data;
+      // The create endpoint does not store the opening message: send it explicitly.
+      const sent = await SupportService.sendMessage(created.id, { text: params.initialMessage }, customerId);
+      if (!sent.success) console.error('Conversation created but opening message was not saved:', sent.error);
+      const ready: SupportConversation = sent.success && sent.data
+        ? { ...created, messages: [sent.data], lastMessage: sent.data.text, lastMessageTimestamp: sent.data.timestamp }
+        : created;
+      setConversations((prev) => [ready, ...prev.filter((c) => c.id !== ready.id)]);
+      setSelectedConversationId(ready.id);
+      setActiveSubTab('chat');
+      setMobilePane('chat');
+      setComposerError(sent.success ? null : 'Your conversation was created, but the opening message failed to send. Please send it again.');
+      return true;
+    } finally {
+      inquiryInFlightRef.current = false;
     }
-    const created = result.data;
-    // Opening message is not saved by the create endpoint: send it explicitly.
-    const opening: SupportMessage = {
-      id: '', conversationId: created.id, sender: 'customer',
-      text: params.initialMessage, timestamp: '', status: 'sent',
-    };
-    const sent = await SupportService.sendMessage(created.id, opening);
-    if (!sent.success) {
-      // Conversation exists even if opening message fails; do not silently lose it.
-      console.error('Conversation created but initial message was not saved:', sent.error);
-    }
-    const ready = sent.success && sent.data
-      ? { ...created, messages: [sent.data], lastMessage: sent.data.text, lastMessageTimestamp: sent.data.timestamp }
-      : created;
-    setConversations((prev) => [ready, ...prev.filter((c) => c.id !== ready.id)]);
-    setSelectedConversationId(ready.id);
-    setActiveSubTab('chat');
-    setMobilePane('chat');
-    return true;
   };
 
   // Create Ticket Submit
-  const handleCreateTicketSubmit = async (e: React.FormEvent) => {
+  const handleCreateTicketSubmit = async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!newTicketSubject.trim() || !newTicketDesc.trim()) return;
 
@@ -611,7 +836,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                     Support Queue & Specialists
                   </div>
                   <div className="text-[10px] font-mono text-neutral-500 truncate">
-                    {customerConversations.length} active chats · {customerTickets.length} tickets
+                    {customerConversations.filter((c) => c.status !== 'resolved').length} active chats · {customerTickets.length} tickets
                   </div>
                 </div>
               )}
@@ -1099,10 +1324,24 @@ export const SupportView: React.FC<SupportViewProps> = ({
 
                   {/* Header Actions */}
                   <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    {!activeIsClosed && (
+                      <button
+                        type="button"
+                        onClick={handleCloseSession}
+                        disabled={isClosingSession}
+                        className={`px-2 sm:px-2.5 py-1.5 sm:py-2 rounded-xl border text-[11px] font-semibold text-neutral-400 hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50 ${
+                          isLight ? 'border-slate-200 hover:bg-slate-100' : 'border-neutral-800 hover:bg-neutral-800'
+                        }`}
+                        title="End this support session"
+                      >
+                        {isClosingSession ? 'Ending…' : 'End session'}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setShowCallModal(true)}
-                      className={`p-1.5 sm:p-2 rounded-xl border text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer ${
+                      onClick={() => handleStartCall('AUDIO')}
+                      disabled={activeIsClosed}
+                      className={`p-1.5 sm:p-2 rounded-xl border text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer disabled:opacity-40 ${
                         isLight ? 'border-slate-200 hover:bg-slate-100' : 'border-neutral-800 hover:bg-neutral-800'
                       }`}
                       title="Encrypted Voice Call"
@@ -1111,8 +1350,9 @@ export const SupportView: React.FC<SupportViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowCallModal(true)}
-                      className={`p-1.5 sm:p-2 rounded-xl border text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer ${
+                      onClick={() => handleStartCall('VIDEO')}
+                      disabled={activeIsClosed}
+                      className={`p-1.5 sm:p-2 rounded-xl border text-neutral-400 hover:text-emerald-500 transition-colors cursor-pointer disabled:opacity-40 ${
                         isLight ? 'border-slate-200 hover:bg-slate-100' : 'border-neutral-800 hover:bg-neutral-800'
                       }`}
                       title="Video Consultation"
@@ -1124,9 +1364,23 @@ export const SupportView: React.FC<SupportViewProps> = ({
 
                 {/* Independently Scrollable Messages Feed */}
                 <div className="flex-1 min-h-0 p-3 sm:p-5 overflow-y-auto space-y-3.5 sm:space-y-4">
+                  {activeConversation.status === 'pending' && (
+                    <div className="flex justify-center my-2">
+                      <div className={`text-[11px] px-3.5 py-1 rounded-full border font-mono text-center max-w-lg ${isLight ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-amber-500/10 border-amber-500/30 text-amber-300'}`}>
+                        Waiting for an available specialist. Your message is saved and will be answered when someone is assigned.
+                      </div>
+                    </div>
+                  )}
                   {activeConversation.messages.map((msg) => {
                     const isClient = msg.sender === 'customer';
                     const isSystem = msg.sender === 'system';
+
+                  // console.log('CHAT MESSAGE:', {
+                  //   id: msg.id,
+                  //   sender: msg.sender,
+                  //   senderId: msg.senderId,
+                  //   text: msg.text,
+                  // });
 
                     if (isSystem) {
                       return (
@@ -1153,7 +1407,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                         </div>
 
                         <div
-                          className={`max-w-[88%] sm:max-w-[78%] rounded-2xl p-2.5 sm:p-3 text-xs leading-relaxed shadow-sm break-words ${
+                          className={`max-w-[88%] sm:max-w-[78%] rounded-2xl p-2.5 sm:p-3 text-xs leading-relaxed shadow-sm wrap-break-word ${
                             isClient
                               ? 'bg-emerald-600 text-neutral-950 font-medium rounded-br-xs'
                               : isLight
@@ -1161,10 +1415,16 @@ export const SupportView: React.FC<SupportViewProps> = ({
                               : 'bg-neutral-800 text-neutral-100 border border-neutral-700/60 rounded-bl-xs'
                           }`}
                         >
-                          <p className="whitespace-pre-line">{msg.text}</p>
+                          {msg.text && <p className="whitespace-pre-line">{msg.text}</p>}
 
                           {msg.attachment && (
-                            <div className="mt-2 pt-2 border-t border-black/10 flex items-center gap-2 text-[11px]">
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => handleOpenAttachment(msg.attachment?.id)}
+                              onKeyDown={(ev: React.KeyboardEvent) => { if (ev.key === 'Enter') handleOpenAttachment(msg.attachment?.id); }}
+                              className="mt-2 pt-2 border-t border-black/10 flex items-center gap-2 text-[11px] cursor-pointer"
+                            >
                               <FileText className="w-4 h-4 shrink-0" />
                               <span className="font-semibold underline truncate">{msg.attachment.name}</span>
                               <span className="opacity-70">({msg.attachment.size})</span>
@@ -1175,7 +1435,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                             <div className="mt-2 p-2 rounded-xl bg-black/15 flex items-center gap-2.5">
                               <button
                                 type="button"
-                                onClick={() => setPlayingVoiceId(playingVoiceId === msg.id ? null : msg.id)}
+                                onClick={() => handlePlayVoice(msg)}
                                 className="w-7 h-7 rounded-full bg-emerald-500 text-neutral-950 flex items-center justify-center shrink-0 cursor-pointer"
                               >
                                 {playingVoiceId === msg.id ? (
@@ -1193,7 +1453,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                                   />
                                 </div>
                               </div>
-                              <span className="font-mono text-[10px]">{msg.voiceNote.durationSeconds}s</span>
+                              <span className="font-mono text-[10px]">{msg.voiceNote.durationSeconds ? `${msg.voiceNote.durationSeconds}s` : '—'}</span>
                             </div>
                           )}
                         </div>
@@ -1201,7 +1461,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                         {isClient && (
                           <div className="flex items-center gap-1 mt-0.5 text-[10px] text-neutral-500 font-mono">
                             <CheckCheck className="w-3 h-3 text-emerald-500" />
-                            <span>{msg.status}</span>
+                            <span>{msg.pending ? 'sending' : msg.status}</span>
                           </div>
                         )}
                       </div>
@@ -1228,10 +1488,30 @@ export const SupportView: React.FC<SupportViewProps> = ({
                     isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950/80 border-neutral-800'
                   }`}
                 >
+                  {composerError && (
+                    <div role="alert" className="mb-1.5 px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-[11px] text-rose-400 flex items-center justify-between gap-2">
+                      <span className="truncate">{composerError}</span>
+                      <button type="button" onClick={() => setComposerError(null)} aria-label="Dismiss"><X className="w-3 h-3" /></button>
+                    </div>
+                  )}
+                  {activeIsClosed && (
+                    <div className="mb-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-700/50 text-[11px] text-neutral-400 text-center">
+                      This session is closed. Your history is preserved; start a New Inquiry to talk to the desk again.
+                    </div>
+                  )}
                   <form onSubmit={handleSendMessage} className="space-y-1.5 sm:space-y-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
+                      className="hidden"
+                      onChange={handleFilePicked}
+                    />
                     <div className="flex items-center gap-1.5 sm:gap-2">
                       <button
                         type="button"
+                        disabled={activeIsClosed}
+                        onClick={() => fileInputRef.current?.click()}
                         title="Attach Document"
                         className={`p-1.5 sm:p-2 rounded-xl text-neutral-400 hover:text-neutral-200 transition-colors cursor-pointer shrink-0 ${
                           isLight ? 'hover:bg-slate-200 hover:text-slate-700' : 'hover:bg-neutral-800'
@@ -1243,6 +1523,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                       <button
                         type="button"
                         onClick={handleToggleVoiceRecording}
+                        disabled={activeIsClosed}
                         title={isRecordingVoice ? 'Stop and send voice dispatch' : 'Record Voice Note'}
                         className={`p-1.5 sm:p-2 rounded-xl transition-all cursor-pointer shrink-0 ${
                           isRecordingVoice
@@ -1263,7 +1544,8 @@ export const SupportView: React.FC<SupportViewProps> = ({
                             : `Message ${activeConversation.agent.name}...`
                         }
                         value={inputText}
-                        onChange={(e) => setInputText(e.target.value)}
+                        onChange={(e) => handleCustomerTyping(e.target.value)}
+                        disabled={activeIsClosed}
                         className={`flex-1 min-w-0 px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl border text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 transition-colors ${
                           isLight
                             ? 'bg-white border-slate-300 text-slate-900'
@@ -1273,7 +1555,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
 
                       <button
                         type="submit"
-                        disabled={!inputText.trim()}
+                        disabled={!inputText.trim() || activeIsClosed}
                         className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-neutral-950 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm shrink-0"
                       >
                         <span className="hidden sm:inline">Send</span>
@@ -1417,7 +1699,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
                 <div className="text-xs font-semibold">{tkt.subject}</div>
                 <div className="flex items-center justify-between text-[11px] text-neutral-400">
                   <span>{tkt.category}</span>
-                  <span className="truncate max-w-[160px]">{tkt.assignedAgent}</span>
+                  <span className="truncate max-w-40">{tkt.assignedAgent}</span>
                 </div>
               </div>
             ))}
@@ -1499,54 +1781,7 @@ export const SupportView: React.FC<SupportViewProps> = ({
         theme={theme}
       />
 
-      {/* Audio / Video Calling Modal Placeholder */}
-      {showCallModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150">
-          <div
-            className={`w-full max-w-md rounded-2xl border p-6 space-y-4 shadow-2xl ${
-              isLight
-                ? 'border-slate-200 bg-white text-slate-900'
-                : 'border-neutral-800 bg-neutral-900 text-neutral-100'
-            }`}
-          >
-            <div className="flex items-center justify-between border-b border-neutral-800/30 pb-3">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-500" />
-                <h4 className="text-sm font-semibold">Sovereign Voice & Video Bridge</h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCallModal(false)}
-                className="p-1 rounded-lg text-neutral-400 hover:text-neutral-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div
-              className={`p-4 rounded-xl border space-y-2 text-xs ${
-                isLight ? 'bg-slate-50 border-slate-200' : 'bg-neutral-950 border-neutral-800'
-              }`}
-            >
-              <div className="text-emerald-500 font-mono font-semibold">Ready for WebRTC / SIP Bridge</div>
-              <p className="text-neutral-400 leading-relaxed">
-                Calling infrastructure is pre-architected for end-to-end encrypted voice & video consults.
-                Requires secondary hardware key token signing before opening live audio channel.
-              </p>
-            </div>
-
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCallModal(false)}
-                className="px-4 py-2 rounded-xl bg-emerald-500 text-neutral-950 font-semibold text-xs hover:bg-emerald-400 cursor-pointer"
-              >
-                Acknowledge
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Live WebRTC call UI (incoming/outgoing) is rendered globally by App via <CallOverlay />. */}
 
       {/* Create Ticket Modal */}
       {showCreateTicketModal && (

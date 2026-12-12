@@ -212,7 +212,11 @@ export const AdminSignInPage: React.FC = () => {
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-400 hover:text-neutral-200 cursor-pointer"
+                  className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer ${
+                    isLight
+                      ? 'text-slate-500 hover:text-slate-800'
+                      : 'text-neutral-400 hover:text-neutral-200'
+                  }`}
                 >
                   {showPassword ? (
                     <EyeOff className="w-4 h-4" />

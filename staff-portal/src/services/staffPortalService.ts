@@ -16,6 +16,11 @@ import {
   TicketWhisperNote,
 } from '../types/staff.types';
 import { staffApiRequest, isDevMockFallbackEligible } from './staffApiClient';
+import {
+  mergeMessages,
+  normalizeConversation as sharedNormalizeConversation,
+  normalizeMessage as sharedNormalizeMessage,
+} from '@/src/services/supportNormalizers';
 import { normalizeAvailability } from './staffAuthService';
 import {
   INITIAL_CANNED_RESPONSES,
@@ -28,108 +33,31 @@ import {
   SUPPORT_CUSTOMERS,
 } from '@/src/data/mockData';
 
-function normalizeMessage(raw: any, fallbackConvId: string): StaffChatMessage {
-  const reactions: MessageReaction[] = Array.isArray(raw?.reactions)
-    ? raw.reactions.map((r: any) => ({
-        emoji: String(r.emoji || ''),
-        count: Number(r.count || 0),
-        reactedByMe: Boolean(r.reactedByMe),
-      }))
-    : [];
-
+/** Backend Prisma records -> staff types. Normalization lives in the shared service layer. */
+function normalizeMessage(raw: any, conversationId: string, viewerId?: string): StaffChatMessage {
+  const base = sharedNormalizeMessage(raw, conversationId, viewerId);
   return {
-    id: String(raw?.id || `msg-${Date.now()}`),
-    conversationId: String(raw?.conversationId || raw?.conversation_id || fallbackConvId),
-    sender: raw?.sender === 'staff' ? 'agent' : raw?.sender || 'customer',
-    agentId: raw?.agentId || raw?.staffId || raw?.agent_id,
-    agentName: raw?.agentName || raw?.staffName || raw?.agent_name,
-    text: String(raw?.text ?? raw?.content ?? ''),
-    timestamp: String(
-      raw?.timestamp ||
-        (raw?.createdAt
-          ? new Date(raw.createdAt).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : '')
-    ),
-    status: raw?.status || 'delivered',
-    attachment: raw?.attachment,
-    voiceNote: raw?.voiceNote || raw?.voice_note,
-    isPrivateNote: Boolean(raw?.isPrivateNote ?? raw?.isWhisper ?? raw?.is_whisper),
-    isWhisper: Boolean(raw?.isWhisper ?? raw?.is_whisper ?? raw?.isPrivateNote),
-    aiSuggested: Boolean(raw?.aiSuggested),
-    editedAt: raw?.editedAt || raw?.edited_at,
-    deletedAt: raw?.deletedAt || raw?.deleted_at,
-    reactions,
-    readByCustomerAt: raw?.readByCustomerAt,
-    readByStaffAt: raw?.readByStaffAt,
+    ...base,
+    editedAt: raw?.editedAt || undefined,
+    deletedAt: raw?.deletedAt || undefined,
+    isWhisper: false,
+    isPrivateNote: false,
+    reactions: [],
   };
 }
 
-function normalizeConversation(raw: any): StaffConversation {
-  const id = String(raw?.id || '');
-  const rawAgent = raw?.agent || raw?.staff || {};
-  const agent: SupportAgent = {
-    id: String(rawAgent?.id || raw?.assignedStaffId || raw?.staffId || ''),
-    name: String(rawAgent?.name || 'Assigned Specialist'),
-    role: String(rawAgent?.role || 'Support Specialist'),
-    department: rawAgent?.department || raw?.department || 'Private Wealth',
-    specialization: String(rawAgent?.specialization || ''),
-    initials:
-      rawAgent?.initials ||
-      String(rawAgent?.name || 'SP')
-        .slice(0, 2)
-        .toUpperCase(),
-    status: String(normalizeAvailability(rawAgent?.availability ?? rawAgent?.status)).toLowerCase() as SupportAgent['status'],
-    responseTime: String(rawAgent?.responseTime || '< 2 mins'),
-    license: String(rawAgent?.license || ''),
-    office: String(rawAgent?.office || ''),
-    directPhone: String(rawAgent?.directPhone || ''),
-    email: String(rawAgent?.email || ''),
-    activeConversationsCount: Number(rawAgent?.activeConversationsCount || 0),
-    availabilityLabel: String(rawAgent?.availabilityLabel || ''),
-  };
-
-  const messages = Array.isArray(raw?.messages)
-    ? raw.messages.map((m: any) => normalizeMessage(m, id))
-    : [];
-
+function normalizeConversation(raw: any, viewerId?: string): StaffConversation {
+  const base = sharedNormalizeConversation(raw, {
+    customerId: '',
+    customerName: 'Private Client',
+    customerTier: 'Private Client',
+    viewerId,
+  });
   return {
-    id,
-    agent,
-    assignedStaffId: String(
-      raw?.assignedStaffId || raw?.staffId || rawAgent?.id || ''
-    ),
-    customerId: String(raw?.customerId || raw?.customer?.id || ''),
-    customerName: String(
-      raw?.customerName || raw?.customer?.name || 'Private Client'
-    ),
-    customerTier: String(
-      raw?.customerTier || raw?.customer?.clientTier || 'Private Client'
-    ),
-    customerAvatar: raw?.customerAvatar || raw?.customer?.avatarUrl,
-    customerOnline: Boolean(raw?.customerOnline),
-    customerLastSeenAt: raw?.customerLastSeenAt,
-    subject: String(raw?.subject || 'Client Support Thread'),
-    department: String(raw?.department || agent.department || 'Private Wealth'),
-    category: raw?.category || 'General Support',
-    lastMessage: String(
-      raw?.lastMessage ||
-        messages[messages.length - 1]?.text ||
-        'Conversation opened'
-    ),
-    lastMessageTimestamp: String(
-      raw?.lastMessageTimestamp ||
-        messages[messages.length - 1]?.timestamp ||
-        ''
-    ),
-    unreadCount: Number(raw?.unreadCount ?? 0),
-    status: raw?.status || 'active',
-    linkedTicketId: raw?.linkedTicketId || raw?.ticketId,
-    internalNotes: raw?.internalNotes,
-    messages,
-    createdAt: raw?.createdAt,
+    ...base,
+    subject: 'Client support thread',
+    messages: base.messages.map((m) => ({ ...m, isWhisper: false, reactions: [] })),
+    assignedStaffId: base.assignedStaffId,
   };
 }
 
@@ -164,6 +92,28 @@ function normalizeTicket(raw: any): StaffTicket {
     resolution: raw?.resolution,
     whisperNotes,
     slaDueAt: raw?.slaDueAt,
+  };
+}
+
+/** Shared support routes live outside /api/staff, so a 401 there must never end the portal session. */
+function sharedSupportRequest<T = unknown>(endpoint: string, options: RequestInit = {}) {
+  return staffApiRequest<T>(endpoint, { ...options, skipUnauthorizedEvent: true });
+}
+
+function normalizeAvailabilityResult(res: StaffApiResult<any>): StaffApiResult<{
+  availability: StaffAvailabilityEnum;
+  activeChatsCount?: number;
+  maxChats?: number;
+}> {
+  if (!res.success || !res.data) return { success: false, error: res.error };
+  return {
+    success: true,
+    message: res.message,
+    data: {
+      availability: normalizeAvailability(res.data.availability),
+      activeChatsCount: typeof res.data.activeChats === 'number' ? res.data.activeChats : undefined,
+      maxChats: typeof res.data.maxChats === 'number' ? res.data.maxChats : undefined,
+    },
   };
 }
 
@@ -222,8 +172,8 @@ export const staffPortalService = {
   },
 
   /**
-   * Fetches conversations strictly scoped to authenticated staff member (`requireStaff`).
-   * Falls back to mockData.ts only in dev mode when backend is unavailable/unimplemented.
+   * GET /api/staff/conversations - only conversations the signed-in staff member participates in.
+   * Never falls back to mock data: an empty inbox is an empty inbox.
    */
   async listScopedConversations(scopedStaffId?: string): Promise<
     StaffApiResult<{
@@ -231,57 +181,41 @@ export const staffPortalService = {
       customers: Record<string, CustomerProfile>;
     }>
   > {
-    const res = await staffApiRequest<any>(
-      STAFF_CONFIG.endpoints.staff.conversations
-    );
-
-    if (res.success && res.data) {
-      const list = Array.isArray(res.data)
-        ? res.data
-        : Array.isArray(res.data.conversations)
-        ? res.data.conversations
-        : [];
-      const customers =
-        res.data.customers && typeof res.data.customers === 'object'
-          ? res.data.customers
-          : {};
+    const res = await staffApiRequest<any>(STAFF_CONFIG.endpoints.staff.conversations);
+    if (res.success && Array.isArray(res.data)) {
+        console.table(
+  res.data.map((conv: any) => ({
+    id: conv.id,
+    status: conv.status,
+    participants: conv.participants?.length ?? 0,
+    roles: conv.participants
+      ?.map((p: any) => p.user?.role)
+      .join(', '),
+    hasCustomerName: conv.participants?.some(
+      (p: any) =>
+        p.user?.role === 'CUSTOMER' &&
+        (p.user.firstName || p.user.lastName)
+    ),
+  }))
+);
       return {
         success: true,
         isMockFallback: false,
         data: {
-          conversations: list.map(normalizeConversation),
-          customers,
+          conversations: res.data.map((raw: any) => normalizeConversation(raw, scopedStaffId)),
+          customers: {},
         },
       };
     }
+    return { success: false, error: res.error || { code: 'INVALID_API_RESPONSE', message: 'Unexpected conversations response.' } };
+  },
 
-    if (isDevMockFallbackEligible(res.error)) {
-      const targetStaffId = scopedStaffId || STAFF_PORTAL_PREVIEW_PROFILE.id;
-      const scopedConvs = INITIAL_CONVERSATIONS.filter(
-        (c) => c.agent.id === targetStaffId
-      ).map((c) =>
-        normalizeConversation({
-          ...c,
-          assignedStaffId: c.agent.id,
-          customerOnline: c.id === 'conv-1',
-        })
-      );
-
-      return {
-        success: true,
-        isMockFallback: true,
-        fallbackReason: res.error?.message,
-        data: {
-          conversations: scopedConvs,
-          customers: SUPPORT_CUSTOMERS,
-        },
-      };
-    }
-
-    return {
-      success: false,
-      error: res.error,
-    };
+  /** GET /api/staff/conversations/:id/messages - full persisted history. */
+  async getMessages(conversationId: string, staffId?: string): Promise<StaffApiResult<StaffChatMessage[]>> {
+    const res = await staffApiRequest<any>(`${STAFF_CONFIG.endpoints.staff.conversations}/${encodeURIComponent(conversationId)}/messages`);
+    if (!res.success || !Array.isArray(res.data)) return { success: false, error: res.error };
+    const msgs = res.data.map((m: any) => normalizeMessage(m, conversationId, staffId));
+    return { success: true, data: mergeMessages([], msgs) as StaffChatMessage[] };
   },
 
   /**
@@ -294,24 +228,26 @@ export const staffPortalService = {
       isWhisper?: boolean;
       attachment?: StaffChatMessage['attachment'];
       voiceNote?: StaffChatMessage['voiceNote'];
-    }
+    },
+    staffId?: string
   ): Promise<StaffApiResult<StaffChatMessage>> {
-    const res = await staffApiRequest<any>(
-      `${STAFF_CONFIG.endpoints.staff.conversations}/${conversationId}/messages`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    );
-
-    if (!res.success || !res.data) {
-      return { success: false, error: res.error };
+    // The backend has no internal-note concept: anything posted here is delivered to the customer.
+    // Refuse rather than leak an internal whisper.
+    if (payload.isWhisper) {
+      return {
+        success: false,
+        error: {
+          code: 'WHISPER_UNSUPPORTED',
+          message: 'Internal whisper notes are not supported by the backend yet, so this note was NOT sent to the customer.',
+        },
+      };
     }
-
-    return {
-      success: true,
-      data: normalizeMessage(res.data, conversationId),
-    };
+    const res = await staffApiRequest<any>(
+      `${STAFF_CONFIG.endpoints.staff.conversations}/${encodeURIComponent(conversationId)}/messages`,
+      { method: 'POST', body: JSON.stringify({ content: payload.text }) }
+    );
+    if (!res.success || !res.data?.id) return { success: false, error: res.error };
+    return { success: true, data: normalizeMessage(res.data, conversationId, staffId) };
   },
 
   /**
@@ -393,17 +329,43 @@ export const staffPortalService = {
   },
 
   /**
-   * Marks messages in a conversation as read by staff.
+   * Read/delivered receipts: POST /api/support/conversations/:id/receipts/{read|delivered}.
+   * 401s here must not sign the staff member out (see sharedSupportRequest).
    */
-  async markConversationRead(
-    conversationId: string
-  ): Promise<StaffApiResult<void>> {
-    return staffApiRequest<void>(
-      `${STAFF_CONFIG.endpoints.staff.conversations}/${conversationId}/read`,
-      {
-        method: 'POST',
-      }
-    );
+  async sendReceipts(
+    conversationId: string,
+    type: 'read' | 'delivered',
+    messageIds: string[]
+  ): Promise<StaffApiResult<unknown>> {
+    const ids = [...new Set(messageIds)].slice(0, 100);
+    if (!ids.length) return { success: true };
+    return sharedSupportRequest(`/support/conversations/${encodeURIComponent(conversationId)}/receipts/${type}`, {
+      method: 'POST',
+      body: JSON.stringify({ messageIds: ids }),
+    });
+  },
+
+  /** POST /api/support/conversations/:id/typing {isTyping} -> Ably `typing`. */
+  async setTyping(conversationId: string, isTyping: boolean): Promise<StaffApiResult<unknown>> {
+    return sharedSupportRequest(`/support/conversations/${encodeURIComponent(conversationId)}/typing`, {
+      method: 'POST',
+      body: JSON.stringify({ isTyping }),
+    });
+  },
+
+  /** PATCH /api/support/conversations/:id/close - history is kept, staff slot is released. 409 = already closed. */
+  async closeConversation(conversationId: string): Promise<StaffApiResult<{ alreadyClosed?: boolean }>> {
+    const res = await sharedSupportRequest(`/support/conversations/${encodeURIComponent(conversationId)}/close`, { method: 'PATCH' });
+    if (res.success) return { success: true, data: {} };
+    if (res.error?.status === 409) return { success: true, data: { alreadyClosed: true } };
+    return { success: false, error: res.error };
+  },
+
+  /** GET /api/support/attachments/:id/url (60s signed URL, fetched on demand). */
+  async getAttachmentUrl(attachmentId: string): Promise<StaffApiResult<{ url: string; fileName: string; mimeType: string }>> {
+    const res = await sharedSupportRequest<any>(`/support/attachments/${encodeURIComponent(attachmentId)}/url`);
+    if (!res.success || !res.data?.url) return { success: false, error: res.error };
+    return { success: true, data: res.data };
   },
 
   /**
@@ -429,61 +391,24 @@ export const staffPortalService = {
   },
 
   /**
-   * Uploads attachment metadata / binary via FormData.
+   * POST /api/support/conversations/:id/attachments (multipart field `file`).
+   * The backend creates the message itself and broadcasts it, so the result is a message.
+   * Used for documents and for recorded voice notes.
    */
   async uploadAttachment(
     conversationId: string,
-    file: File
-  ): Promise<StaffApiResult<StaffChatMessage['attachment']>> {
-    const formData = new FormData();
-    formData.append('conversationId', conversationId);
-    formData.append('file', file);
-
-    return staffApiRequest<StaffChatMessage['attachment']>(
-      STAFF_CONFIG.endpoints.staff.attachments,
-      {
-        method: 'POST',
-        body: formData,
-      }
+    file: File | Blob,
+    fileName: string,
+    staffId?: string
+  ): Promise<StaffApiResult<StaffChatMessage>> {
+    const form = new FormData();
+    form.append('file', file, fileName);
+    const res = await sharedSupportRequest<any>(
+      `/support/conversations/${encodeURIComponent(conversationId)}/attachments`,
+      { method: 'POST', body: form }
     );
-  },
-
-  /**
-   * Uploads recorded voice note blob.
-   */
-  async uploadVoiceNote(
-    conversationId: string,
-    audioBlob: Blob,
-    durationSeconds: number
-  ): Promise<StaffApiResult<StaffChatMessage['voiceNote']>> {
-    const formData = new FormData();
-    formData.append('conversationId', conversationId);
-    formData.append('durationSeconds', String(durationSeconds));
-    formData.append('audio', audioBlob, `voice-${Date.now()}.webm`);
-
-    return staffApiRequest<StaffChatMessage['voiceNote']>(
-      STAFF_CONFIG.endpoints.staff.voiceNotes,
-      {
-        method: 'POST',
-        body: formData,
-      }
-    );
-  },
-
-  /**
-   * Prepares / initiates WebRTC or voice/video session via backend signaling endpoint.
-   */
-  async initiateCallSession(
-    conversationId: string,
-    mode: 'audio' | 'video'
-  ): Promise<StaffApiResult<CallSessionPayload>> {
-    return staffApiRequest<CallSessionPayload>(
-      STAFF_CONFIG.endpoints.staff.callSession,
-      {
-        method: 'POST',
-        body: JSON.stringify({ conversationId, mode }),
-      }
-    );
+    if (!res.success || !res.data?.id) return { success: false, error: res.error };
+    return { success: true, data: normalizeMessage(res.data, conversationId, staffId) };
   },
 
   /**
@@ -584,14 +509,19 @@ export const staffPortalService = {
       maxChats?: number;
     }>
   > {
-    return staffApiRequest<{
-      availability: StaffAvailabilityEnum;
-      activeChatsCount?: number;
-      maxChats?: number;
-    }>(STAFF_CONFIG.endpoints.staff.availability, {
+    const res = await staffApiRequest<any>(STAFF_CONFIG.endpoints.staff.availability, {
       method: 'PATCH',
       body: JSON.stringify({ availability }),
     });
+    return normalizeAvailabilityResult(res);
+  },
+
+  /** GET /api/staff/availability -> { availability, activeChats, maxChats }. */
+  async getAvailability(): Promise<
+    StaffApiResult<{ availability: StaffAvailabilityEnum; activeChatsCount?: number; maxChats?: number }>
+  > {
+    const res = await staffApiRequest<any>(STAFF_CONFIG.endpoints.staff.availability);
+    return normalizeAvailabilityResult(res);
   },
 
   /**

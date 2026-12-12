@@ -223,7 +223,11 @@ export const AdminMonitoringCustomerPanel: React.FC<
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-neutral-800/40 text-xs">
+          <div
+            className={`grid grid-cols-2 gap-2.5 pt-2.5 border-t text-xs ${
+              isLight ? 'border-slate-200' : 'border-neutral-800/40'
+            }`}
+          >
             <div>
               <div className="text-[11px] text-neutral-500">Account</div>
               <div className="font-mono mt-0.5">
@@ -242,7 +246,11 @@ export const AdminMonitoringCustomerPanel: React.FC<
           </div>
 
           {(customer?.email || customer?.phone) && (
-            <div className="space-y-1.5 pt-2 border-t border-neutral-800/40 text-xs text-neutral-400">
+            <div
+              className={`space-y-1.5 pt-2 border-t text-xs text-neutral-400 ${
+                isLight ? 'border-slate-200' : 'border-neutral-800/40'
+              }`}
+            >
               {customer?.email && (
                 <div className="flex items-center gap-2 truncate">
                   <Mail className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
@@ -329,11 +337,19 @@ export const AdminMonitoringCustomerPanel: React.FC<
         )}
 
         {/* Authorized Reassignment & Escalation Controls */}
-        <div className="space-y-3 pt-2 border-t border-neutral-800/40">
+        <div
+          className={`space-y-3 pt-2 border-t ${
+            isLight ? 'border-slate-200' : 'border-neutral-800/40'
+          }`}
+        >
           <div className="text-xs font-semibold flex items-center justify-between">
             <span>Supervisory Actions</span>
             {!permissions.canAssignTickets && (
-              <span className="text-[11px] font-mono text-rose-400 flex items-center gap-1">
+              <span
+                className={`text-[11px] font-mono flex items-center gap-1 ${
+                  isLight ? 'text-rose-700' : 'text-rose-400'
+                }`}
+              >
                 <Lock className="w-3 h-3" />
                 Restricted
               </span>
@@ -427,7 +443,11 @@ export const AdminMonitoringCustomerPanel: React.FC<
                         type="button"
                         disabled={isMutating}
                         onClick={() => setConfirmReassign(false)}
-                        className="flex-1 py-1.5 rounded-lg border border-neutral-700 text-xs cursor-pointer"
+                        className={`flex-1 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                          isLight
+                            ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                            : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                        }`}
                       >
                         Cancel
                       </button>
@@ -471,7 +491,11 @@ export const AdminMonitoringCustomerPanel: React.FC<
                         : 'bg-rose-500/10 border-rose-500/35'
                     }`}
                   >
-                    <div className="text-[11px] font-semibold text-rose-400">
+                    <div
+                      className={`text-[11px] font-semibold ${
+                        isLight ? 'text-rose-700' : 'text-rose-400'
+                      }`}
+                    >
                       Confirm Supervisory Escalation
                     </div>
                     <input
@@ -490,7 +514,11 @@ export const AdminMonitoringCustomerPanel: React.FC<
                         type="button"
                         disabled={isMutating}
                         onClick={() => setConfirmEscalate(false)}
-                        className="flex-1 py-1.5 rounded-lg border border-neutral-700 text-xs cursor-pointer"
+                        className={`flex-1 py-1.5 rounded-lg border text-xs cursor-pointer ${
+                          isLight
+                            ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                            : 'border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                        }`}
                       >
                         Cancel
                       </button>

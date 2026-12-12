@@ -357,6 +357,13 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
   
 
 const triggerGoogleAuth = async () => {
+  if (!supabase) {
+    setGoogleError(
+      'Google OAuth via Supabase is not configured in this environment (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY missing).'
+    );
+    return;
+  }
+
   setGoogleLoading(true);
   setGoogleError(null);
 

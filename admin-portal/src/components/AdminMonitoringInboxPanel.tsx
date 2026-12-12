@@ -82,7 +82,11 @@ export const AdminMonitoringInboxPanel: React.FC<
             : 'bg-neutral-950/60 border-neutral-800'
         }`}
       >
-        <div className="p-2.5 border-b border-neutral-800/40 flex justify-center shrink-0">
+        <div
+          className={`p-2.5 border-b flex justify-center shrink-0 ${
+            isLight ? 'border-slate-200' : 'border-neutral-800/40'
+          }`}
+        >
           <button
             type="button"
             onClick={onToggleCollapse}
@@ -109,7 +113,9 @@ export const AdminMonitoringInboxPanel: React.FC<
                 title={`${conv.customerName} (${conv.assignedStaffName}) — ${conv.subject}`}
                 className={`relative w-10 h-10 rounded-xl border flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer transition-colors ${
                   isSelected
-                    ? 'border-emerald-500 bg-emerald-500/20 text-emerald-400'
+                    ? isLight
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-700'
+                      : 'border-emerald-500 bg-emerald-500/20 text-emerald-400'
                     : isLight
                     ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
                     : 'border-neutral-800 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'

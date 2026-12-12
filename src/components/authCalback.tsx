@@ -12,6 +12,10 @@ export default function AuthCallback() {
 
     async function completeGoogleLogin() {
       try {
+        if (!supabase) {
+          throw new Error("Supabase authentication is not configured in this environment.");
+        }
+
         const { data, error } = await supabase.auth.getSession();
 
         if (error) throw error;

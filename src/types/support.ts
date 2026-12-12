@@ -45,14 +45,21 @@ export interface CustomerProfile {
 }
 
 export interface SupportAttachment {
+  /** Backend attachment id; used with GET /api/support/attachments/:id/url. */
+  id?: string;
   name: string;
   size: string;
   type: 'pdf' | 'receipt' | 'image' | 'document';
+  mimeType?: string;
+  /** Short-lived signed URL. Never persisted; fetched on demand. */
   url?: string;
 }
 
 export interface VoiceNoteData {
   durationSeconds: number;
+  /** Backend attachment id of the recorded audio. */
+  attachmentId?: string;
+  mimeType?: string;
   audioUrl?: string;
   waveform?: number[];
 }
@@ -61,11 +68,18 @@ export interface SupportMessage {
   id: string;
   conversationId: string;
   sender: 'customer' | 'agent' | 'system';
+  /** Backend user id of the author (customer or staff). */
+  senderId?: string;
   agentId?: string;
   agentName?: string;
   text: string;
+  /** Display time (HH:MM). Ordering uses `createdAt`. */
   timestamp: string;
+  /** ISO timestamp from the backend; used for ordering and de-duplication. */
+  createdAt?: string;
   status: 'sent' | 'delivered' | 'read';
+  /** Client-only: optimistic message awaiting persistence. */
+  pending?: boolean;
   attachment?: SupportAttachment;
   voiceNote?: VoiceNoteData;
   isPrivateNote?: boolean;
@@ -87,11 +101,19 @@ export interface SupportConversation {
   lastMessage: string;
   lastMessageTimestamp: string;
   unreadCount: number;
+  /** WAITING -> 'pending', ACTIVE -> 'active', CLOSED -> 'resolved'. */
   status: 'active' | 'resolved' | 'pending';
   linkedTicketId?: string;
   internalNotes?: string | string[];
   messages: SupportMessage[];
   createdAt?: string;
+  /** Backend-assigned staff user id; empty/undefined while WAITING. */
+  assignedStaffId?: string;
+  closedAt?: string;
+  /** True once the full history has been fetched (list endpoint returns only the last message). */
+  historyLoaded?: boolean;
+  /** Total persisted message count reported by the backend list endpoint. */
+  messageCount?: number;
 }
 
 export type TicketPriority = 'Urgent' | 'High' | 'Normal';
@@ -118,9 +140,19 @@ export interface CannedResponse {
   shortcut: string;
   title: string;
   content: string;
-  category: 'Greetings' | 'Wires & Transfers' | 'Security & KYC' | 'Hold & Verification' | 'Closing';
+  category:
+    | 'Greetings'
+    | 'Wires & Transfers'
+    | 'Security & KYC'
+    | 'Hold & Verification'
+    | 'Closing'
+    | 'Transfers & Payments'
+    | 'Account & Security'
+    | 'Support Updates'
+    | 'Resolution'
+    | 'Technical Support'
+    | 'Escalation';
 }
-
 export type UserPortalRole = 'CLIENT' | 'STAFF' | 'ADMIN';
 
 export interface SupportAnalytics {

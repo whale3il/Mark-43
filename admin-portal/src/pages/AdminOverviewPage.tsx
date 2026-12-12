@@ -215,7 +215,9 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({
           >
             <div className="flex items-center justify-between text-xs text-neutral-400">
               <span>Open & Pending Tickets</span>
-              <FileText className="w-4 h-4 text-sky-400" />
+              <FileText
+                className={`w-4 h-4 ${isLight ? 'text-sky-600' : 'text-sky-400'}`}
+              />
             </div>
             <div className="mt-2.5 text-2xl font-bold font-mono tabular-nums">
               {openAndPendingTicketsCount}
@@ -312,7 +314,11 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-neutral-800/40">
+              <div
+                className={`divide-y ${
+                  isLight ? 'divide-slate-200' : 'divide-neutral-800/40'
+                }`}
+              >
                 {escalations.map((tkt) => (
                   <div
                     key={tkt.id}
@@ -467,7 +473,11 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({
               No recent support events recorded yet.
             </div>
           ) : (
-            <div className="divide-y divide-neutral-800/40">
+            <div
+              className={`divide-y ${
+                isLight ? 'divide-slate-200' : 'divide-neutral-800/40'
+              }`}
+            >
               {activityFeed.map((item) => (
                 <div
                   key={item.id}

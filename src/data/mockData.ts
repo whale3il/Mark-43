@@ -1161,50 +1161,66 @@ export const INITIAL_TICKETS: SupportTicket[] = [
 // -----------------------------------------------------------------------------
 // 17. Approved Canned Response Templates
 // -----------------------------------------------------------------------------
+
 export const INITIAL_CANNED_RESPONSES: CannedResponse[] = [
   {
     id: 'cr-1',
     shortcut: '/greeting',
-    title: 'Executive Welcome & Inquiry',
+    title: 'Welcome Customer',
     category: 'Greetings',
-    content: 'Good day. Marcus Sterling here with Aureus Private Wealth. How may my desk assist your portfolio today?'
+    content: "Hello! Welcome to WhalesVault Support. I'm happy to assist you today. How can I help?"
   },
   {
     id: 'cr-2',
     shortcut: '/transfer',
-    title: 'Fedwire IMAD Dispatch Notice',
-    category: 'Wires & Transfers',
-    content: 'I have confirmed your outbound Fedwire instruction. The IMAD tracking reference will be generated and dispatched once secondary cryptographic authorization clears.'
+    title: 'Failed Transfer Assistance',
+    category: 'Transfers & Payments',
+    content: "I'm sorry your transfer didn't go through. Could you share the transaction reference and approximate time? I'll help you investigate."
   },
   {
     id: 'cr-3',
-    shortcut: '/kyc',
-    title: 'Sovereign Tier 3 Documentation',
-    category: 'Security & KYC',
-    content: 'To elevate your vault limit to Sovereign Tier, our compliance officers require updated source-of-wealth declarations and active FIDO2 biometric key binding.'
+    shortcut: '/verification',
+    title: 'Account Verification',
+    category: 'Account & Security',
+    content: "For your account's security, we need to complete a quick verification before proceeding. Please don't share your password, PIN, or OTP in this chat."
   },
   {
     id: 'cr-4',
     shortcut: '/wait',
-    title: 'Treasury Floor Consultation Hold',
-    category: 'Hold & Verification',
-    content: 'Please allow me 2–3 minutes while I consult our institutional clearing desk on the 28th floor at 540 Madison Ave.'
+    title: 'Checking Your Request',
+    category: 'Support Updates',
+    content: "Thank you for your patience. I'm reviewing the details of your request and will update you shortly."
   },
   {
     id: 'cr-5',
-    shortcut: '/closing',
-    title: 'Formal Settlement Closure',
-    category: 'Closing',
-    content: 'It has been my pleasure assisting you today. Your transaction confirmation has been securely archived to your Vault Statements. Have a wonderful day.'
+    shortcut: '/resolved',
+    title: 'Issue Resolved',
+    category: 'Resolution',
+    content: "Your issue has been resolved. Could you please confirm that everything is working correctly on your end?"
   },
   {
     id: 'cr-6',
-    shortcut: '/escrow',
-    title: 'Syndicate Escrow Acknowledgement',
-    category: 'Wires & Transfers',
-    content: 'Our private syndicate escrow desk has acknowledged the capital allocation instructions. Settlement is scheduled for same-day value.'
+    shortcut: '/closing',
+    title: 'Close Support Session',
+    category: 'Closing',
+    content: "Thank you for contacting WhalesVault Support! I'm glad I could assist you. Have a great day!"
+  },
+  {
+    id: 'cr-7',
+    shortcut: '/technical',
+    title: 'Technical Issue',
+    category: 'Technical Support',
+    content: "Thanks for reporting this. Could you describe what happened and share any error message you received? I'll help you troubleshoot."
+  },
+  {
+    id: 'cr-8',
+    shortcut: '/escalate',
+    title: 'Escalate to Specialist',
+    category: 'Escalation',
+    content: "This requires additional investigation, so I'll escalate your request to the appropriate specialist. Your conversation history will remain available."
   }
 ];
+  
 
 // -----------------------------------------------------------------------------
 // 18. Support Analytics (Super Admin KPI Dashboard)

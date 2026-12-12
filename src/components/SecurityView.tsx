@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Key,
@@ -12,6 +12,7 @@ import {
   Fingerprint
 } from 'lucide-react';
 import { UserSession } from '../types/banking';
+import { BankingService, toApiError } from '../services/bankingService';
 
 interface SecurityViewProps {
   sessions: UserSession[];
@@ -26,6 +27,55 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   const [hardwareKeyEnabled, setHardwareKeyEnabled] = useState(true);
   const [wireThreshold, setWireThreshold] = useState('250000');
   const [saveSuccess, setSaveSuccess] = useState(false);
+
+  // Transaction PIN (real backend state)
+  const [pinStatus, setPinStatus] = useState<'loading' | 'set' | 'unset' | 'error'>('loading');
+  const [pinLockedUntil, setPinLockedUntil] = useState<string | null>(null);
+  const [newPin, setNewPin] = useState('');
+  const [confirmNewPin, setConfirmNewPin] = useState('');
+  const [pinMessage, setPinMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pinBusy, setPinBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    BankingService.getTransactionPinStatus().then((res) => {
+      if (!active) return;
+      if (res.success && res.data) {
+        setPinStatus(res.data.hasTransactionPin ? 'set' : 'unset');
+        setPinLockedUntil(res.data.locked ? res.data.lockedUntil : null);
+      } else {
+        setPinStatus('error');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleCreatePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pinBusy) return;
+    setPinMessage(null);
+    if (!/^\d{4}$/.test(newPin)) {
+      setPinMessage({ ok: false, text: 'Enter a 4-digit PIN.' });
+      return;
+    }
+    if (newPin !== confirmNewPin) {
+      setPinMessage({ ok: false, text: 'The two PIN entries do not match.' });
+      return;
+    }
+    setPinBusy(true);
+    const res = await BankingService.setupTransactionPin(newPin);
+    setPinBusy(false);
+    setNewPin('');
+    setConfirmNewPin('');
+    if (res.success) {
+      setPinStatus('set');
+      setPinMessage({ ok: true, text: 'Transaction PIN created. You will use it to authorize transfers.' });
+    } else {
+      setPinMessage({ ok: false, text: toApiError(res.error).message });
+    }
+  };
 
   const handleSaveSecurity = (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,6 +101,79 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
           <span>Security policies updated across all nodes.</span>
         </div>
       )}
+
+      {/* Transaction PIN: required to authorize every transfer */}
+      <div className="p-6 rounded-2xl border border-neutral-800 bg-neutral-900/50 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-semibold text-neutral-100">Transaction PIN</h2>
+            <p className="text-xs text-neutral-400 mt-0.5">
+              A 4-digit PIN authorizes each NGN and USDC transfer. It is stored only as a hash.
+            </p>
+          </div>
+          <span
+            className={`text-[11px] font-mono uppercase px-2 py-1 rounded-md border ${
+              pinStatus === 'set'
+                ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+                : 'text-amber-400 border-amber-500/30 bg-amber-500/10'
+            }`}
+          >
+            {pinStatus === 'loading'
+              ? 'Checking…'
+              : pinStatus === 'set'
+              ? 'Configured'
+              : pinStatus === 'unset'
+              ? 'Not set'
+              : 'Unavailable'}
+          </span>
+        </div>
+
+        {pinLockedUntil && (
+          <div className="text-xs text-amber-400">
+            PIN entry is locked until {new Date(pinLockedUntil).toLocaleTimeString()}.
+          </div>
+        )}
+
+        {pinStatus === 'unset' && (
+          <form onSubmit={handleCreatePin} className="flex flex-col sm:flex-row sm:items-end gap-3">
+            <div className="flex-1">
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">New 4-digit PIN</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                className="w-full px-4 py-2.5 rounded-xl border bg-neutral-950 border-neutral-800 text-neutral-100 text-center font-mono tracking-[0.5em] focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="flex-1">
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Confirm PIN</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={confirmNewPin}
+                onChange={(e) => setConfirmNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                className="w-full px-4 py-2.5 rounded-xl border bg-neutral-950 border-neutral-800 text-neutral-100 text-center font-mono tracking-[0.5em] focus:outline-none focus:border-emerald-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={pinBusy || newPin.length !== 4 || confirmNewPin.length !== 4}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 disabled:bg-neutral-800 disabled:text-neutral-500 text-xs font-semibold text-neutral-950 hover:bg-emerald-400"
+            >
+              {pinBusy ? 'Saving…' : 'Create PIN'}
+            </button>
+          </form>
+        )}
+
+        {pinMessage && (
+          <div className={`text-xs ${pinMessage.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+            {pinMessage.text}
+          </div>
+        )}
+      </div>
 
       {/* Grid: Authentication Controls & Active Sessions */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
