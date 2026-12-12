@@ -57,12 +57,27 @@ import { customerCallManager, setCustomerPeerNameResolver } from './services/cus
 import { CallOverlay } from './components/support/CallOverlay';
 import { AuthUser } from './types/auth';
 import { CheckCircle2, Menu, X, Sun, Moon, LogOut } from 'lucide-react';
-import { supabase } from '../src/lib/supbase';
+import { isSupabaseAuthRedirect, supabase } from './lib/supbase';
 import PrivyAuthBridge from './components/PrivyAuthBridge';
+
+const CUSTOMER_TAB_KEY = 'whalesVault:last-customer-tab';
+const CUSTOMER_TABS: readonly NavTab[] = [
+  'dashboard', 'accounts', 'transfers', 'cards', 'analytics',
+  'goals', 'bills', 'statements', 'security', 'support',
+];
+
+function readCustomerTab(): NavTab {
+  try {
+    const saved = window.sessionStorage.getItem(CUSTOMER_TAB_KEY);
+    return CUSTOMER_TABS.find((tab) => tab === saved) ?? 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+}
 
 export default function App() {
   // Customer navigation
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>(readCustomerTab);
   const [isDesignMode, setIsDesignMode] = useState<boolean>(false);
   const [maskBalance, setMaskBalance] = useState<boolean>(false);
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
@@ -104,10 +119,13 @@ export default function App() {
   const [supportConversations, setSupportConversations] = useState<SupportConversation[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(INITIAL_TICKETS);
 
-  // Existing Supabase authentication and session-restoration flow is preserved.
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authAttempt, setAuthAttempt] = useState(0);
+  const [showAuthStatus, setShowAuthStatus] = useState(false);
+  const googleRedirectHandled = useRef(false);
+  const sessionRestore = useRef<ReturnType<typeof AuthService.restoreCustomerSession> | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   // Backend-backed customer inbox. Never substitute simulated conversations.
   // The list endpoint only returns each conversation's last message, so refreshes MERGE into
@@ -219,82 +237,72 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    async function restoreSession() {
-      if (!supabase) return;
-      try {
+    const statusTimer = window.setTimeout(() => setShowAuthStatus(true), 300);
+
+    async function loadCustomerSession() {
+      if (isSupabaseAuthRedirect && !googleRedirectHandled.current && supabase) {
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
-        if (!data.session) return;
 
-        const { data: verified, error: verifyError } = await supabase.auth.getUser();
-        if (verifyError || !verified.user) throw new Error('Unable to verify your session.');
-        if (!verified.user.email_confirmed_at) throw new Error('Please verify your email before continuing.');
-
-        // Google sessions synchronize via the Google endpoint; password sessions via /api/auth/me.
-        const isGoogle =
-  verified.user.app_metadata?.provider === 'google' ||
-  verified.user.identities?.some(
-    identity => identity.provider === 'google'
-  ) === true;
-        const token = data.session.access_token;
-        let user: AuthUser;
-
-        if (isGoogle) {
-        const response = await AuthService.syncGoogleUser(
-          data.session.access_token,
-          data.session.refresh_token
-        );;
+        const session = data.session;
+        if (session) {
+          const response = await AuthService.syncGoogleUser(
+            session.access_token,
+            session.refresh_token
+          );
           if (!response.success || !response.data) {
-            throw new Error(
-              typeof response.error === 'string'
-                ? response.error
-                : response.error?.message || 'Unable to synchronize your account.'
-            );
+            throw new Error('Unable to complete Google sign-in. Please retry.');
           }
-          user = response.data;
-        } else {
-    const customer = await AuthService.getCurrentUser();
-
-    if (!customer) {
-      throw new Error('Unable to restore your account profile.');
-    }
-
-    user = customer;
-  }
-        if (!active) return;
-// Retrieve the authenticated customer using the HttpOnly cookie.
-const customer = await AuthService.getCurrentUser();
-
-        if (!customer) {
-            throw new Error('Unable to restore customer session.');
-          }
-
-          if (!active) return;
-
-          setCurrentUser(customer);
-          setActiveTab('dashboard');
-          setIsDesignMode(false);
-
-          if (window.location.pathname === '/auth/callback') {
-            window.history.replaceState({}, '', '/');
-}
-        setIsDesignMode(false);
+        }
+        googleRedirectHandled.current = true;
         if (window.location.pathname === '/auth/callback') {
           window.history.replaceState({}, '', '/');
         }
+      }
+
+      return AuthService.restoreCustomerSession();
+    }
+
+    async function restoreSession() {
+      try {
+        const response = await (sessionRestore.current ??= loadCustomerSession());
+        if (!active) return;
+
+        if (!response.success || !response.data) {
+          if (typeof response.error === 'object' && response.error?.status === 401) return;
+          throw new Error('Unable to check your session. Please retry.');
+        }
+
+        setCurrentUser(response.data);
       } catch (err) {
-        console.error('Authentication error:', err);
         if (active) {
-          // localStorage.removeItem('whales_token');
-          setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+          setAuthError(err instanceof Error ? err.message : 'Unable to check your session.');
         }
       } finally {
-        if (active) setAuthLoading(false);
+        window.clearTimeout(statusTimer);
+        if (active) {
+          sessionRestore.current = null;
+          setAuthLoading(false);
+        }
       }
     }
+
     void restoreSession();
-    return () => { active = false; };
-  }, []);
+    return () => {
+      active = false;
+      window.clearTimeout(statusTimer);
+    };
+  }, [authAttempt]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    try {
+      window.sessionStorage.setItem(CUSTOMER_TAB_KEY, activeTab);
+    } catch {
+      // The dashboard still works when session storage is disabled.
+    }
+  }, [activeTab, currentUser]);
+
 
   const [accounts, setAccounts] = useState<BankAccount[]>(INITIAL_ACCOUNTS);
   const [transactions, setTransactions] = useState<Transaction[]>(INITIAL_TRANSACTIONS);
@@ -315,6 +323,12 @@ const customer = await AuthService.getCurrentUser();
     void supabase?.auth.signOut();
     void AuthService.logout();
     localStorage.removeItem('whales_token');
+    try {
+      window.sessionStorage.removeItem(CUSTOMER_TAB_KEY);
+    } catch {
+      // Session storage may be disabled.
+    }
+    setActiveTab('dashboard');
     setCurrentUser(null);
     setAuthMode('login');
     setMobileMenuOpen(false);
@@ -643,10 +657,31 @@ const customer = await AuthService.getCurrentUser();
     </>
   );
 
-  if (authLoading) {
-    return withPrivy(
-      <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-neutral-100">
-        <p className="text-neutral-400">Checking authentication session...</p>
+  if (authLoading || authError) {
+    return (
+      <div
+        className={`min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center ${
+          theme === 'light' ? 'bg-slate-50 text-slate-700' : 'bg-neutral-950 text-neutral-300'
+        }`}
+        aria-busy={authLoading}
+      >
+        {authLoading
+          ? showAuthStatus && <p role="status">Checking your session…</p>
+          : <>
+              <p role="alert">{authError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthLoading(true);
+                  setShowAuthStatus(false);
+                  setAuthAttempt((attempt) => attempt + 1);
+                }}
+                className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-neutral-950"
+              >
+                Retry
+              </button>
+            </>}
       </div>
     );
   }

@@ -184,8 +184,12 @@ static async syncGoogleUser(
   /**
    * Connection point: GET /api/auth/me
    */
+  static restoreCustomerSession() {
+    return apiRequest<AuthUser>('/auth/me');
+  }
+
   static async getCurrentUser(): Promise<AuthUser | null> {
-    const res = await apiRequest<AuthUser>('/auth/me');
+    const res = await AuthService.restoreCustomerSession();
     if (res.success && res.data) {
       return res.data;
     }
