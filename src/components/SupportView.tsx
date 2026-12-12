@@ -35,6 +35,7 @@ import { ablyService, RealtimeState } from '../services/ablyService';
 // import { customerCallManager } from '../services/customerCallService';
 import { customerCallManager } from '../services/customerCallService';
 import { SupportService } from '../services/supportService';
+import { broadcastCrossTabSync } from '../services/messagesService';
 import { CustomerWelcomeModal } from './support/CustomerWelcomeModal';
 import { AiChatWorkspace } from './support/AiChatWorkspace';
 import {
@@ -321,6 +322,37 @@ export const SupportView: React.FC<SupportViewProps> = ({
     });
   };
 
+  const supportReadAckRef = useRef<Set<string>>(new Set());
+
+  const acknowledgeSupportRead = useCallback(
+    (conversationId: string, messages: SupportMessage[]) => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const unreadPeerIds = messages
+        .filter(
+          (m) =>
+            m.sender !== 'customer' &&
+            m.sender !== 'system' &&
+            m.id &&
+            !m.id.startsWith('tmp-') &&
+            !supportReadAckRef.current.has(m.id)
+        )
+        .map((m) => m.id);
+      if (!unreadPeerIds.length) return;
+      unreadPeerIds.forEach((id) => supportReadAckRef.current.add(id));
+      void SupportService.sendReceipts(conversationId, 'read', unreadPeerIds).then((res) => {
+        if (res.success) {
+          broadcastCrossTabSync({
+            type: 'conversation:updated',
+            conversationId,
+            unreadCount: 0,
+            userId: customerId,
+          });
+        }
+      });
+    },
+    [customerId]
+  );
+
   // Load persisted history whenever the selected conversation changes.
 useEffect(() => {
   if (!activeConversation?.id) return;
@@ -365,20 +397,25 @@ useEffect(() => {
         };
       })
     );
+
+    acknowledgeSupportRead(id, result.data);
   });
 
   return () => {
     cancelled = true;
   };
-}, [activeConversation?.id, customerId]);
+}, [activeConversation?.id, customerId, acknowledgeSupportRead]);
 
   // Mark conversation as read on select
   const handleSelectConversation = (id: string) => {
     setSelectedConversationId(id);
     setMobilePane('chat');
     const target = conversations.find((c) => c.id === id);
-    if (target && target.unreadCount > 0) {
-      updateConversationInState({ ...target, unreadCount: 0 });
+    if (target) {
+      if (target.unreadCount > 0) {
+        updateConversationInState({ ...target, unreadCount: 0 });
+      }
+      acknowledgeSupportRead(id, target.messages);
     }
   };
 

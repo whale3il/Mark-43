@@ -67,21 +67,33 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
         {/* Profile Card Header */}
         <div className="flex items-center gap-4 pb-5 border-b border-neutral-800">
-          <img
-            src={user.avatarUrl}
-            alt={user.name}
-            referrerPolicy="no-referrer"
-            className="w-14 h-14 rounded-2xl object-cover border border-neutral-700 shadow-md"
-          />
+          {user.avatarUrl ? (
+            <img
+              src={user.avatarUrl}
+              alt={user.name || user.email}
+              referrerPolicy="no-referrer"
+              className="w-14 h-14 rounded-2xl object-cover border border-neutral-700 shadow-md"
+            />
+          ) : (
+            <div className="w-14 h-14 rounded-2xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400 text-lg font-mono font-semibold flex items-center justify-center shrink-0">
+              {(user.firstName?.[0] || '') + (user.lastName?.[0] || '') || (user.username || user.email || 'WV').slice(0, 2).toUpperCase()}
+            </div>
+          )}
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-bold text-neutral-100">{user.name}</h2>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                {user.kycLevel}
-              </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base font-bold text-neutral-100">
+                {user.name || `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email}
+              </h2>
+              {user.kycLevel && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  {user.kycLevel}
+                </span>
+              )}
             </div>
             <p className="text-xs text-neutral-400">{user.email}</p>
-            <p className="text-[11px] font-mono text-emerald-400 mt-0.5">{user.clientTier}</p>
+            {user.username && (
+              <p className="text-[11px] font-mono text-emerald-400 mt-0.5">@{user.username}</p>
+            )}
           </div>
         </div>
 
@@ -201,10 +213,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             <div>
               <span className="text-[10px] text-neutral-500 block">Dedicated Wealth Advisor</span>
               <span className="font-medium text-neutral-200 block mt-0.5">
-                {user.relationshipManager.name}
+                {user.relationshipManager?.name || 'WhalesVault Support Desk'}
               </span>
               <span className="text-[11px] text-neutral-400 block truncate">
-                {user.relationshipManager.email}
+                {user.relationshipManager?.email || 'support@whalesvault.com'}
               </span>
             </div>
             <button

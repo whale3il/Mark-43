@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   INITIAL_ACCOUNTS,
   INITIAL_TRANSACTIONS,
@@ -39,14 +39,18 @@ import { BillsView } from './components/BillsView';
 import { StatementsView } from './components/StatementsView';
 import { SecurityView } from './components/SecurityView';
 import { SupportView } from './components/SupportView';
-import { DesignSpecView } from './components/DesignSpecView';
+import { MessagesView } from './components/MessagesView';
 import { TransactionReceiptModal } from './components/TransactionReceiptModal';
 import { OpenVaultModal } from './components/OpenVaultModal';
 import { LoginView } from './components/auth/LoginView';
 import { SignUpView } from './components/auth/SignUpView';
+import { WelcomeOnboardingView } from './components/onboarding/WelcomeOnboardingView';
+import { AccountReadinessView } from './components/onboarding/AccountReadinessView';
+import { PinReminderBanner } from './components/onboarding/PinReminderBanner';
 import { UserProfileModal } from './components/UserProfileModal';
 import { AuthService } from './services/authService';
 import { BankingService } from './services/bankingService';
+import { OnboardingService, readOnboardingDraft, writeOnboardingDraft } from './services/onboardingService';
 import { SupportService } from './services/supportService';
 import { getSupportStaffDirectory } from './services/supportStaffDirectoryService';
 import { realtimeClient } from './services/realtimeClient';
@@ -54,53 +58,127 @@ import { mergeMessages } from './services/supportNormalizers';
 import { createInboxRealtime } from './services/ablyService';
 import { buildApiUrl } from './services/apiClient';
 import { customerCallManager, setCustomerPeerNameResolver } from './services/customerCallService';
+import { messagesCallManager, setMessagesCallPeerNameResolver } from './services/messagesCallService';
+import {
+  MessagesService,
+  mergeDirectMessages,
+  subscribeCrossTabSync,
+} from './services/messagesService';
+import { DirectConversation } from './types/messages';
+import {
+  CUSTOMER_TAB_STORAGE_KEY,
+  pushOrReplaceCustomerRoute,
+  readCustomerRouteFromLocation,
+} from './utils/customerNavigation';
 import { CallOverlay } from './components/support/CallOverlay';
 import { AuthUser } from './types/auth';
-import { CheckCircle2, Menu, X, Sun, Moon, LogOut } from 'lucide-react';
+import { BackendOnboardingState } from './types/onboarding';
+import { CheckCircle2, Menu, X, LogOut } from 'lucide-react';
 import { isSupabaseAuthRedirect, supabase } from './lib/supbase';
-import PrivyAuthBridge from './components/PrivyAuthBridge';
+import PrivyAuthBridge, { PrivyBridgeState } from './components/PrivyAuthBridge';
+import { useAccountReadiness } from './hooks/useAccountReadiness';
 
-const CUSTOMER_TAB_KEY = 'whalesVault:last-customer-tab';
-const CUSTOMER_TABS: readonly NavTab[] = [
-  'dashboard', 'accounts', 'transfers', 'cards', 'analytics',
-  'goals', 'bills', 'statements', 'security', 'support',
-];
+const READINESS_DONE_PREFIX = 'whalesVault:readiness-complete:';
 
-function readCustomerTab(): NavTab {
+function readInitialRouteState() {
+  let savedTab: string | null = null;
   try {
-    const saved = window.sessionStorage.getItem(CUSTOMER_TAB_KEY);
-    return CUSTOMER_TABS.find((tab) => tab === saved) ?? 'dashboard';
+    savedTab = window.sessionStorage.getItem(CUSTOMER_TAB_STORAGE_KEY);
   } catch {
-    return 'dashboard';
+    savedTab = null;
+  }
+  return readCustomerRouteFromLocation(
+    typeof window !== 'undefined' ? window.location.search : '',
+    savedTab
+  );
+}
+
+function isReadinessMarkedComplete(userId: string): boolean {
+  if (!userId) return false;
+  try {
+    return window.sessionStorage.getItem(`${READINESS_DONE_PREFIX}${userId}`) === '1';
+  } catch {
+    return false;
   }
 }
 
+function markReadinessComplete(userId: string): void {
+  if (!userId) return;
+  try {
+    window.sessionStorage.setItem(`${READINESS_DONE_PREFIX}${userId}`, '1');
+  } catch {
+    // Ignore disabled storage.
+  }
+}
+
+function clearReadinessMarker(userId: string): void {
+  if (!userId) return;
+  try {
+    window.sessionStorage.removeItem(`${READINESS_DONE_PREFIX}${userId}`);
+  } catch {
+    // Ignore disabled storage.
+  }
+}
+
+type PostAuthStage = 'idle' | 'resolving' | 'welcome' | 'readiness' | 'dashboard';
+
 export default function App() {
-  // Customer navigation
-  const [activeTab, setActiveTab] = useState<NavTab>(readCustomerTab);
-  const [isDesignMode, setIsDesignMode] = useState<boolean>(false);
+  // Customer navigation + History API state (Back, Forward, reload)
+  const initialRoute = useRef(readInitialRouteState()).current;
+  const [activeTab, setActiveTabState] = useState<NavTab>(initialRoute.tab);
+  const [activeMessageThreadId, setActiveMessageThreadId] = useState<string | null>(
+    initialRoute.threadId
+  );
   const [maskBalance, setMaskBalance] = useState<boolean>(false);
-  const [currency, setCurrency] = useState<CurrencyCode>('USD');
+  const [currency] = useState<CurrencyCode>('USD');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('aureus_theme');
-      if (saved === 'light' || saved === 'dark') return saved;
-    }
-    return 'dark';
-  });
+  const theme = 'dark' as const;
+
+  const setActiveTab = useCallback(
+    (nextTab: NavTab, options?: { threadId?: string | null; historyMode?: 'push' | 'replace' }) => {
+      const nextThread = nextTab === 'messages' ? (options?.threadId ?? null) : null;
+      setActiveTabState(nextTab);
+      setActiveMessageThreadId(nextThread);
+      pushOrReplaceCustomerRoute(
+        { tab: nextTab, threadId: nextThread },
+        options?.historyMode ?? 'push'
+      );
+    },
+    []
+  );
+
+  const navigateToMessageThread = useCallback((threadId: string | null) => {
+    setActiveTabState('messages');
+    setActiveMessageThreadId(threadId);
+    pushOrReplaceCustomerRoute({ tab: 'messages', threadId }, 'push');
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      let savedTab: string | null = null;
+      try {
+        savedTab = window.sessionStorage.getItem(CUSTOMER_TAB_STORAGE_KEY);
+      } catch {
+        savedTab = null;
+      }
+      const next = readCustomerRouteFromLocation(window.location.search, savedTab);
+      setActiveTabState(next.tab);
+      setActiveMessageThreadId(next.threadId);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'light') {
-      root.classList.remove('dark');
-      root.classList.add('light');
-    } else {
-      root.classList.remove('light');
-      root.classList.add('dark');
+    root.classList.remove('light');
+    root.classList.add('dark');
+    try {
+      localStorage.removeItem('aureus_theme');
+    } catch {
+      // Ignore storage errors.
     }
-    localStorage.setItem('aureus_theme', theme);
-  }, [theme]);
+  }, []);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const showToast = (msg: string) => {
@@ -108,16 +186,16 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    showToast(`Switched to ${next === 'light' ? 'Executive Slate Light' : 'Obsidian Dark'} theme`);
-  };
-
   const [supportUnreadCount, setSupportUnreadCount] = useState<number>(0);
   const [staffList, setStaffList] = useState<SupportAgent[]>([]);
   const [supportConversations, setSupportConversations] = useState<SupportConversation[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(INITIAL_TICKETS);
+
+  const [directConversations, setDirectConversations] = useState<DirectConversation[]>([]);
+  const [directInboxLoading, setDirectInboxLoading] = useState<boolean>(false);
+  const [directInboxError, setDirectInboxError] = useState<string | null>(null);
+  const [directInboxUnavailable, setDirectInboxUnavailable] = useState<boolean>(false);
+  const messagesUnreadCount = directConversations.reduce((sum, c) => sum + c.unreadCount, 0);
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -125,8 +203,77 @@ export default function App() {
   const [authAttempt, setAuthAttempt] = useState(0);
   const [showAuthStatus, setShowAuthStatus] = useState(false);
   const googleRedirectHandled = useRef(false);
+  const wasGoogleRedirectRef = useRef(false);
   const sessionRestore = useRef<ReturnType<typeof AuthService.restoreCustomerSession> | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+
+  const [postAuthStage, setPostAuthStage] = useState<PostAuthStage>('idle');
+  const [onboardingState, setOnboardingState] = useState<BackendOnboardingState | null>(null);
+  const [sessionConfirmedInitially, setSessionConfirmedInitially] = useState<boolean>(false);
+  const [privyState, setPrivyState] = useState<PrivyBridgeState | null>(null);
+  const [privyRetryTrigger, setPrivyRetryTrigger] = useState<number>(0);
+  const [pinReminderVisible, setPinReminderVisible] = useState<boolean>(false);
+  const [pinReminderBusy, setPinReminderBusy] = useState<boolean>(false);
+  const postAuthAttemptRef = useRef<number>(0);
+  const pinStatusCheckedUserRef = useRef<string | null>(null);
+
+  const handleTriggerPrivyRetry = useCallback(() => {
+    setPrivyRetryTrigger((n) => n + 1);
+  }, []);
+
+  const readiness = useAccountReadiness({
+    customerId: currentUser?.id ?? null,
+    sessionConfirmedInitially,
+    isReadinessVisible: postAuthStage === 'readiness',
+    privyState,
+    onTriggerPrivyRetry: handleTriggerPrivyRetry,
+  });
+
+  const beginPostAuthFlow = useCallback(
+    async (
+      user: AuthUser,
+      origin: 'signup' | 'login' | 'google' | 'session_restore'
+    ) => {
+      const attemptId = ++postAuthAttemptRef.current;
+      if (origin !== 'session_restore') {
+        clearReadinessMarker(user.id);
+        setActiveTab('dashboard', { historyMode: 'replace' });
+      }
+
+      setCurrentUser(user);
+      setSessionConfirmedInitially(origin !== 'login');
+      setPrivyState(null);
+      setPrivyRetryTrigger(0);
+      setPinReminderVisible(false);
+      pinStatusCheckedUserRef.current = null;
+      setPostAuthStage('resolving');
+
+      const obRes = await OnboardingService.getOnboardingState(user, origin);
+      if (postAuthAttemptRef.current !== attemptId) return;
+
+      setOnboardingState(obRes.data);
+      if (!obRes.data.completed) {
+        setPostAuthStage('welcome');
+        return;
+      }
+
+      if (origin === 'session_restore' && isReadinessMarkedComplete(user.id)) {
+        setPostAuthStage('dashboard');
+        return;
+      }
+
+      setPostAuthStage('readiness');
+    },
+    []
+  );
+
+  const handleOpenDashboard = useCallback(() => {
+    if (currentUser?.id) {
+      markReadinessComplete(currentUser.id);
+    }
+    setPostAuthStage('dashboard');
+  }, [currentUser?.id]);
+
   // Backend-backed customer inbox. Never substitute simulated conversations.
   // The list endpoint only returns each conversation's last message, so refreshes MERGE into
   // existing state (keeping loaded history) instead of replacing it. There is no global
@@ -139,7 +286,7 @@ export default function App() {
   const supportConversationsRef = useRef<SupportConversation[]>([]);
   supportConversationsRef.current = supportConversations;
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
     const userId = currentUser.id;
     let cancelled = false;
     const refresh = async () => {
@@ -189,41 +336,219 @@ export default function App() {
       clearInterval(timer);
       refreshSupportRef.current = null;
     };
-  }, [currentUser?.id, staffList.length]);
+  }, [currentUser?.id, postAuthStage, staffList.length]);
+
+  const refreshDirectInboxRef = useRef<null | (() => Promise<void>)>(null);
+  const directConversationsRef = useRef<DirectConversation[]>([]);
+  directConversationsRef.current = directConversations;
+
+  const refreshDirectInbox = useCallback(async () => {
+    if (!currentUser?.id) return;
+    const userId = currentUser.id;
+    setDirectInboxLoading(true);
+    const res = await MessagesService.getConversations(userId);
+    setDirectInboxLoading(false);
+
+    if (!res.success || !res.data) {
+      setDirectInboxUnavailable(Boolean(res.unavailable));
+      setDirectInboxError(res.error || 'Unable to load direct messages.');
+      return;
+    }
+
+    setDirectInboxUnavailable(false);
+    setDirectInboxError(null);
+    const fetched = res.data;
+    setDirectConversations((prev) => {
+      const known = new Map(prev.map((c) => [c.id, c]));
+      const merged = fetched.map((next) => {
+        const old = known.get(next.id);
+        if (!old) return next;
+        return {
+          ...old,
+          ...next,
+          messages: mergeDirectMessages(old.messages, next.messages),
+          hasMoreHistory: old.historyLoaded ? old.hasMoreHistory : next.hasMoreHistory,
+          nextCursor: old.historyLoaded ? old.nextCursor : next.nextCursor,
+          historyLoaded: old.historyLoaded,
+          unreadCount: next.unreadCount,
+        };
+      });
+      const fetchedIds = new Set(fetched.map((c) => c.id));
+      const localOnly = prev.filter((c) => !fetchedIds.has(c.id) && c.id);
+      return [...merged, ...localOnly];
+    });
+  }, [currentUser?.id]);
+
+  refreshDirectInboxRef.current = refreshDirectInbox;
+
+  useEffect(() => {
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
+    void refreshDirectInbox();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshDirectInboxRef.current?.();
+      }
+    }, 30000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [currentUser?.id, postAuthStage, refreshDirectInbox]);
+
+  // Keep unread counts consistent when another tab reads a thread or tab regains focus
+  useEffect(() => {
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
+    const unsubCrossTab = subscribeCrossTabSync((ev) => {
+      if (ev.type === 'thread:read' && ev.conversationId) {
+        setDirectConversations((prev) =>
+          prev.map((c) => (c.id === ev.conversationId ? { ...c, unreadCount: 0 } : c))
+        );
+        setNotifications((prev) =>
+          prev.map((n) =>
+            n.id === `dm-unread-${ev.conversationId}` ? { ...n, read: true } : n
+          )
+        );
+        void refreshDirectInboxRef.current?.();
+      } else if (ev.type === 'conversation:updated') {
+        if (ev.conversationId) {
+          setSupportConversations((prev) =>
+            prev.map((c) => (c.id === ev.conversationId ? { ...c, unreadCount: 0 } : c))
+          );
+          setNotifications((prev) =>
+            prev.map((n) =>
+              n.id === `support-unread-${ev.conversationId}` ? { ...n, read: true } : n
+            )
+          );
+        }
+        void refreshSupportRef.current?.();
+        void refreshDirectInboxRef.current?.();
+      }
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshDirectInboxRef.current?.();
+        void refreshSupportRef.current?.();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      unsubCrossTab();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [currentUser?.id, postAuthStage]);
+
+  // Keep Support badge synced directly from authoritative supportConversations
+  useEffect(() => {
+    const total = supportConversations.reduce((sum, c) => sum + c.unreadCount, 0);
+    setSupportUnreadCount(total);
+  }, [supportConversations]);
+
+  // Reconcile Notification Bell state with backend unread state for Messages & Support
+  useEffect(() => {
+    if (postAuthStage !== 'dashboard') return;
+    setNotifications((prev) => {
+      let next = [...prev];
+
+      for (const conv of directConversations) {
+        const notifId = `dm-unread-${conv.id}`;
+        const idx = next.findIndex((n) => n.id === notifId);
+        if (conv.unreadCount > 0) {
+          const item = {
+            id: notifId,
+            title: `Message from ${conv.peer.displayName}`,
+            message: conv.lastMessage || `@${conv.peer.username} sent a message`,
+            timestamp: conv.lastMessageTimestamp || 'Just now',
+            read: false,
+            type: 'system' as const,
+          };
+          if (idx >= 0) {
+            next[idx] = { ...next[idx], ...item, read: false };
+          } else {
+            next = [item, ...next];
+          }
+        } else if (idx >= 0 && !next[idx].read) {
+          next[idx] = { ...next[idx], read: true };
+        }
+      }
+
+      for (const conv of supportConversations) {
+        const notifId = `support-unread-${conv.id}`;
+        const idx = next.findIndex((n) => n.id === notifId);
+        if (conv.unreadCount > 0) {
+          const item = {
+            id: notifId,
+            title: `Support reply from ${conv.agent.name}`,
+            message: conv.lastMessage || 'New update on your support conversation',
+            timestamp: conv.lastMessageTimestamp || 'Just now',
+            read: false,
+            type: 'system' as const,
+          };
+          if (idx >= 0) {
+            next[idx] = { ...next[idx], ...item, read: false };
+          } else {
+            next = [item, ...next];
+          }
+        } else if (idx >= 0 && !next[idx].read) {
+          next[idx] = { ...next[idx], read: true };
+        }
+      }
+
+      return next;
+    });
+  }, [directConversations, supportConversations, postAuthStage]);
 
   // Private realtime inbox: assignment, closure, new messages and incoming calls reach the customer
   // wherever they are in the app, without a manual refresh.
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
     customerCallManager.setSelf(currentUser.id);
+    messagesCallManager.setSelf(currentUser.id);
     const inbox = createInboxRealtime({
       userId: currentUser.id,
       tokenUrl: buildApiUrl('/ably/token'),
       portal: 'customer',
       onEvent: (name, data) => {
         if (name.startsWith('call:')) {
-          customerCallManager.handleInboxEvent(name, data);
+          const convId = String(data?.conversationId || '');
+          const callId = String(data?.callId || '');
+          const isDirectCall =
+            data?.scope === 'messages' ||
+            directConversationsRef.current.some((c) => c.id === convId) ||
+            (callId && messagesCallManager.getState().callId === callId);
+          if (isDirectCall) {
+            messagesCallManager.handleInboxEvent(name, data);
+          } else {
+            customerCallManager.handleInboxEvent(name, data);
+          }
           return;
         }
         // conversation:assigned | updated | closed | message
         void refreshSupportRef.current?.();
+        void refreshDirectInboxRef.current?.();
       },
-      onResync: () => void refreshSupportRef.current?.(),
+      onResync: () => {
+        void refreshSupportRef.current?.();
+        void refreshDirectInboxRef.current?.();
+      },
     });
     inbox.start();
     return () => inbox.stop();
-  }, [currentUser?.id]);
+  }, [currentUser?.id, postAuthStage]);
 
   useEffect(() => {
     setCustomerPeerNameResolver(
       (conversationId) =>
         supportConversationsRef.current.find((c) => c.id === conversationId)?.agent.name || 'Your specialist'
     );
+    setMessagesCallPeerNameResolver(
+      (conversationId) =>
+        directConversationsRef.current.find((c) => c.id === conversationId)?.peer.displayName || 'WhalesVault Member'
+    );
   }, []);
 
   // Staff availability/capacity changes have no push channel: refresh the directory periodically.
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void getSupportStaffDirectory().then((res) => {
@@ -231,7 +556,7 @@ export default function App() {
       });
     }, 30000);
     return () => clearInterval(timer);
-  }, [currentUser?.id]);
+  }, [currentUser?.id, postAuthStage]);
 
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
 
@@ -241,6 +566,7 @@ export default function App() {
 
     async function loadCustomerSession() {
       if (isSupabaseAuthRedirect && !googleRedirectHandled.current && supabase) {
+        wasGoogleRedirectRef.current = true;
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
 
@@ -273,7 +599,9 @@ export default function App() {
           throw new Error('Unable to check your session. Please retry.');
         }
 
-        setCurrentUser(response.data);
+        const origin = wasGoogleRedirectRef.current ? 'google' : 'session_restore';
+        wasGoogleRedirectRef.current = false;
+        await beginPostAuthFlow(response.data, origin);
       } catch (err) {
         if (active) {
           setAuthError(err instanceof Error ? err.message : 'Unable to check your session.');
@@ -292,12 +620,12 @@ export default function App() {
       active = false;
       window.clearTimeout(statusTimer);
     };
-  }, [authAttempt]);
+  }, [authAttempt, beginPostAuthFlow]);
 
   useEffect(() => {
     if (!currentUser) return;
     try {
-      window.sessionStorage.setItem(CUSTOMER_TAB_KEY, activeTab);
+      window.sessionStorage.setItem(CUSTOMER_TAB_STORAGE_KEY, activeTab);
     } catch {
       // The dashboard still works when session storage is disabled.
     }
@@ -318,18 +646,116 @@ export default function App() {
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [showNewVaultModal, setShowNewVaultModal] = useState(false);
 
+  // One-time transaction PIN reminder check when entering the dashboard.
+  useEffect(() => {
+    if (postAuthStage !== 'dashboard' || !currentUser?.id) return;
+    if (pinStatusCheckedUserRef.current === currentUser.id) return;
+    pinStatusCheckedUserRef.current = currentUser.id;
+
+    let active = true;
+    const draftDismissed = Boolean(readOnboardingDraft(currentUser.id)?.pinReminderDismissed);
+    const alreadyDismissed = Boolean(
+      onboardingState?.pinReminderDismissed ||
+        currentUser.pinReminderDismissed ||
+        currentUser.pinReminderShownAt ||
+        draftDismissed
+    );
+
+    if (alreadyDismissed) {
+      setPinReminderVisible(false);
+      return;
+    }
+
+    BankingService.getTransactionPinStatus().then((res) => {
+      if (!active) return;
+      if (res.success && res.data && res.data.hasTransactionPin === false) {
+        setPinReminderVisible(true);
+        // Record in backend customer state that this one-time reminder has been shown so it does not
+        // reappear after refresh or on another device, while keeping the banner visible until dismissed.
+        void OnboardingService.dismissPinReminder().then((dismissRes) => {
+          if (!active) return;
+          if (dismissRes.pendingBackendIntegration) {
+            const existing = readOnboardingDraft(currentUser.id);
+            writeOnboardingDraft(currentUser.id, {
+              step: existing?.step ?? 'DISCOVERY',
+              firstName: existing?.firstName ?? currentUser.firstName ?? '',
+              lastName: existing?.lastName ?? currentUser.lastName ?? '',
+              avatarUrl: existing?.avatarUrl ?? (currentUser.avatarUrl || null),
+              heardAbout: existing?.heardAbout ?? null,
+              intendedUse: existing?.intendedUse ?? null,
+              pinReminderDismissed: true,
+            });
+          } else if (dismissRes.success) {
+            setCurrentUser((prev) => (prev ? { ...prev, pinReminderDismissed: true } : prev));
+            setOnboardingState((prev) => (prev ? { ...prev, pinReminderDismissed: true } : prev));
+          }
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [postAuthStage, currentUser?.id, onboardingState?.pinReminderDismissed, currentUser?.pinReminderDismissed, currentUser?.pinReminderShownAt]);
+
+  const dismissPinReminderBanner = useCallback(
+    async (navigateToSecurity: boolean) => {
+      if (pinReminderBusy) return;
+      setPinReminderBusy(true);
+      setPinReminderVisible(false);
+      try {
+        const res = await OnboardingService.dismissPinReminder();
+        if (currentUser?.id && res.pendingBackendIntegration) {
+          const existing = readOnboardingDraft(currentUser.id);
+          writeOnboardingDraft(currentUser.id, {
+            step: existing?.step ?? 'DISCOVERY',
+            firstName: existing?.firstName ?? currentUser.firstName ?? '',
+            lastName: existing?.lastName ?? currentUser.lastName ?? '',
+            avatarUrl: existing?.avatarUrl ?? (currentUser.avatarUrl || null),
+            heardAbout: existing?.heardAbout ?? null,
+            intendedUse: existing?.intendedUse ?? null,
+            pinReminderDismissed: true,
+          });
+        }
+        setCurrentUser((prev) => (prev ? { ...prev, pinReminderDismissed: true } : prev));
+        setOnboardingState((prev) => (prev ? { ...prev, pinReminderDismissed: true } : prev));
+      } finally {
+        setPinReminderBusy(false);
+        if (navigateToSecurity) {
+          setActiveTab('security');
+        }
+      }
+    },
+    [pinReminderBusy, currentUser]
+  );
+
   // Retains existing sign-out approach, including Supabase signOut and AuthService.logout.
   const handleLogout = () => {
+    const signingOutUserId = currentUser?.id;
+    postAuthAttemptRef.current += 1;
     void supabase?.auth.signOut();
     void AuthService.logout();
     localStorage.removeItem('whales_token');
+    localStorage.removeItem('aureus_token');
+    if (signingOutUserId) {
+      clearReadinessMarker(signingOutUserId);
+    }
     try {
-      window.sessionStorage.removeItem(CUSTOMER_TAB_KEY);
+      window.sessionStorage.removeItem(CUSTOMER_TAB_STORAGE_KEY);
     } catch {
       // Session storage may be disabled.
     }
-    setActiveTab('dashboard');
+    setAuthError(null);
+    setActiveTab('dashboard', { historyMode: 'replace' });
     setCurrentUser(null);
+    setPostAuthStage('idle');
+    setOnboardingState(null);
+    setSessionConfirmedInitially(false);
+    setPrivyState(null);
+    setPrivyRetryTrigger(0);
+    setPinReminderVisible(false);
+    setPinReminderBusy(false);
+    pinStatusCheckedUserRef.current = null;
     setAuthMode('login');
     setMobileMenuOpen(false);
     showToast('Session locked. Signed out successfully.');
@@ -365,8 +791,8 @@ export default function App() {
       }
     };
 
-    // Only subscribe and load customer data when signed in.
-    if (!currentUser) return;
+    // Only subscribe and load customer data when signed in and past onboarding readiness.
+    if (!currentUser || postAuthStage !== 'dashboard') return;
     void fetchServerData();
 
     const unsubscribe = realtimeClient.subscribe((eventType, payload) => {
@@ -418,7 +844,7 @@ export default function App() {
     });
 
     return () => { unsubscribe(); };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, postAuthStage]);
 
   const handleExecuteTransfer = async (transfer: {
     sourceAccountId: string;
@@ -650,7 +1076,9 @@ export default function App() {
         <PrivyAuthBridge
           key={currentUser.id}
           customerId={currentUser.id}
-          authReady={true}
+          authReady={readiness.sessionConfirmed || sessionConfirmedInitially}
+          retryTrigger={privyRetryTrigger}
+          onStateChange={setPrivyState}
         />
       )}
       {content}
@@ -660,9 +1088,7 @@ export default function App() {
   if (authLoading || authError) {
     return (
       <div
-        className={`min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center ${
-          theme === 'light' ? 'bg-slate-50 text-slate-700' : 'bg-neutral-950 text-neutral-300'
-        }`}
+        className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center bg-neutral-950 text-neutral-300"
         aria-busy={authLoading}
       >
         {authLoading
@@ -691,15 +1117,12 @@ export default function App() {
       return withPrivy(
         <SignUpView
           onSuccess={(user) => {
-            setCurrentUser(user);
             setAccounts(INITIAL_ACCOUNTS);
             setActiveTab('dashboard');
-            setIsDesignMode(false);
-            showToast(`Welcome to Aureus Wealth, ${user.firstName}. Sovereign Vault Cleared.`);
+            void beginPostAuthFlow(user, 'signup');
           }}
           onNavigateToLogin={() => setAuthMode('login')}
           theme={theme}
-          toggleTheme={toggleTheme}
         />
       );
     }
@@ -707,44 +1130,80 @@ export default function App() {
     return withPrivy(
       <LoginView
         onSuccess={(user) => {
-          setCurrentUser(user);
           setAccounts(INITIAL_ACCOUNTS);
           setActiveTab('dashboard');
-          setIsDesignMode(false);
-          showToast(`Welcome back, ${user.name}`);
+          void beginPostAuthFlow(user, 'login');
         }}
         onNavigateToSignUp={() => setAuthMode('signup')}
         theme={theme}
-        toggleTheme={toggleTheme}
       />
     );
   }
 
-  const isSupportWorkspace = activeTab === 'support' && !isDesignMode;
+  if (postAuthStage === 'resolving') {
+    return withPrivy(
+      <div
+        className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center bg-neutral-950 text-neutral-300"
+        aria-busy={true}
+      >
+        <p role="status" className="text-sm">
+          Checking your sign-in…
+        </p>
+      </div>
+    );
+  }
+
+  if (postAuthStage === 'welcome') {
+    return withPrivy(
+      <WelcomeOnboardingView
+        user={currentUser}
+        initialOnboardingState={
+          onboardingState ?? {
+            completed: false,
+            isNewCustomer: true,
+            currentStep: 'WELCOME',
+            pinReminderDismissed: false,
+            pendingBackendIntegration: false,
+          }
+        }
+        theme={theme}
+        onUserUpdated={(updates) => {
+          setCurrentUser((prev) => (prev ? { ...prev, ...updates } : prev));
+        }}
+        onComplete={() => {
+          setPostAuthStage('readiness');
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (postAuthStage === 'readiness') {
+    return withPrivy(
+      <AccountReadinessView
+        readiness={readiness}
+        theme={theme}
+        onOpenDashboard={handleOpenDashboard}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  const isSupportWorkspace = activeTab === 'support';
+  const isMessagesWorkspace = activeTab === 'messages';
+  const isFullHeightWorkspace = isSupportWorkspace || isMessagesWorkspace;
 
   return withPrivy(
-    <div className={`h-dvh flex flex-col overflow-hidden ${theme === 'light' ? 'bg-slate-50 text-slate-900' : 'bg-neutral-950 text-neutral-100'} font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-300 transition-colors duration-200`}>
-      {/* Customer Support gets the full viewport height without the header. */}
+    <div className="h-dvh flex flex-col overflow-hidden bg-neutral-950 text-neutral-100 font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-300">
+      {/* Customer Support gets the full viewport height without the header; Messages keeps header for Notification Bell access. */}
       {!isSupportWorkspace && (
         <Header
           maskBalance={maskBalance}
           setMaskBalance={setMaskBalance}
-          isDesignMode={isDesignMode}
-          setIsDesignMode={setIsDesignMode}
-          currency={currency}
-          setCurrency={setCurrency}
           notifications={notifications}
           setNotifications={setNotifications}
-          onOpenTransfer={() => {
-            setActiveTab('transfers');
-            if (isDesignMode) setIsDesignMode(false);
-          }}
-          theme={theme}
-          toggleTheme={toggleTheme}
-          onNavigateSupport={() => {
-            setActiveTab('support');
-            if (isDesignMode) setIsDesignMode(false);
-          }}
+          onOpenTransfer={() => setActiveTab('transfers')}
+          onNavigateSupport={() => setActiveTab('support')}
           supportUnreadCount={supportUnreadCount}
           user={currentUser}
           onLogout={handleLogout}
@@ -762,49 +1221,45 @@ export default function App() {
       <div className="flex-1 flex w-full min-h-0 overflow-hidden">
         <Sidebar
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          isDesignMode={isDesignMode}
-          setIsDesignMode={setIsDesignMode}
-          onOpenAdvisorModal={() => {
-            setActiveTab('support');
-            if (isDesignMode) setIsDesignMode(false);
-          }}
+          setActiveTab={(tab) => setActiveTab(tab)}
           supportUnreadCount={supportUnreadCount}
+          messagesUnreadCount={messagesUnreadCount}
           onLogout={handleLogout}
           theme={theme}
         />
 
         <main
           className={`flex-1 min-w-0 min-h-0 h-full max-w-full ${
-            isSupportWorkspace
+            isFullHeightWorkspace
               ? 'p-1.5 sm:p-3 overflow-hidden flex flex-col'
               : 'p-4 md:p-8 overflow-y-auto'
           }`}
         >
-          <div className={`md:hidden ${isSupportWorkspace ? 'mb-1.5 pb-1.5' : 'mb-2.5 pb-2'} flex items-center justify-between border-b shrink-0 ${theme === 'light' ? 'border-slate-200' : 'border-neutral-800'}`}>
+          <div className={`md:hidden ${isFullHeightWorkspace ? 'mb-1.5 pb-1.5' : 'mb-2.5 pb-2'} flex items-center justify-between border-b shrink-0 border-neutral-800`}>
             <div className="flex items-center gap-2">
-              <span className={`text-xs font-semibold capitalize ${theme === 'light' ? 'text-slate-800' : 'text-neutral-300'}`}>
-                {isDesignMode ? 'Design System Specs' : activeTab === 'support' ? 'Customer Support' : activeTab}
+              <span className="text-xs font-semibold capitalize text-neutral-300">
+                {activeTab === 'support' ? 'Customer Support' : activeTab === 'messages' ? 'Messages' : activeTab}
               </span>
               {activeTab === 'support' && supportUnreadCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-emerald-500 text-neutral-950 font-bold">
                   {supportUnreadCount} unread
                 </span>
               )}
+              {activeTab === 'messages' && messagesUnreadCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-emerald-500 text-neutral-950 font-bold">
+                  {messagesUnreadCount} unread
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
               <button
-                onClick={toggleTheme}
-                className={`p-1.5 rounded-lg border ${theme === 'light' ? 'bg-white border-slate-200 text-slate-600' : 'bg-neutral-900 border-neutral-800 text-neutral-400'}`}
-                title="Toggle Theme"
-              >
-                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-500" />}
-              </button>
-              <button
+                type="button"
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className={`p-1.5 rounded-lg border ${theme === 'light' ? 'bg-white border-slate-200 text-slate-600' : 'bg-neutral-900 border-neutral-800 text-neutral-400'}`}
+                className="p-1.5 rounded-lg border bg-neutral-900 border-neutral-800 text-neutral-400"
                 title="Open navigation"
+                aria-label="Open navigation"
+                aria-expanded={mobileMenuOpen}
               >
                 {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
               </button>
@@ -812,11 +1267,12 @@ export default function App() {
           </div>
 
           {mobileMenuOpen && (
-            <div className={`md:hidden ${isSupportWorkspace ? 'mb-2' : 'mb-6'} p-3 rounded-xl border grid grid-cols-2 gap-2 text-xs shrink-0 max-h-[65dvh] overflow-y-auto ${theme === 'light' ? 'bg-white border-slate-200' : 'bg-neutral-900 border-neutral-800'}`}>
+            <div className={`md:hidden ${isFullHeightWorkspace ? 'mb-2' : 'mb-6'} p-3 rounded-xl border grid grid-cols-2 gap-2 text-xs shrink-0 max-h-[65dvh] overflow-y-auto bg-neutral-900 border-neutral-800`}>
               {[
                 { id: 'dashboard', label: 'Dashboard' },
                 { id: 'accounts', label: 'Accounts' },
                 { id: 'transfers', label: 'Transfers' },
+                { id: 'messages', label: `Messages (${messagesUnreadCount})` },
                 { id: 'cards', label: 'Cards' },
                 { id: 'analytics', label: 'Analytics' },
                 { id: 'goals', label: 'Goals & Budgets' },
@@ -827,35 +1283,26 @@ export default function App() {
               ].map((tab) => (
                 <button
                   key={tab.id}
+                  type="button"
                   onClick={() => {
                     setActiveTab(tab.id as NavTab);
-                    setIsDesignMode(false);
                     setMobileMenuOpen(false);
                   }}
                   className={`p-2 rounded-lg text-left transition-colors flex items-center justify-between ${
-                    activeTab === tab.id && !isDesignMode
+                    activeTab === tab.id
                       ? 'bg-emerald-500/10 text-emerald-400 font-semibold'
-                      : theme === 'light'
-                        ? 'text-slate-600 hover:bg-slate-100'
-                        : 'text-neutral-400 hover:bg-neutral-800/50'
+                      : 'text-neutral-400 hover:bg-neutral-800/50'
                   }`}
                 >
                   <span>{tab.label}</span>
-                  {tab.id === 'support' && supportUnreadCount > 0 && (
+                  {((tab.id === 'support' && supportUnreadCount > 0) ||
+                    (tab.id === 'messages' && messagesUnreadCount > 0)) && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   )}
                 </button>
               ))}
               <button
-                onClick={() => {
-                  setIsDesignMode(true);
-                  setMobileMenuOpen(false);
-                }}
-                className="col-span-2 p-2 rounded-lg text-center bg-neutral-850 text-emerald-400 font-medium"
-              >
-                Design System & Spec Sheet
-              </button>
-              <button
+                type="button"
                 onClick={handleLogout}
                 className="col-span-2 p-2 rounded-lg text-center bg-red-500/10 hover:bg-red-500/20 text-red-400 font-medium border border-red-500/25 flex items-center justify-center gap-2"
               >
@@ -865,12 +1312,17 @@ export default function App() {
             </div>
           )}
 
-          {isDesignMode ? (
-            <DesignSpecView onReturnToApp={() => setIsDesignMode(false)} />
-          ) : (
-            <>
+          <>
              {activeTab === 'dashboard' && (
                 <div className="space-y-6">
+                  {pinReminderVisible && (
+                    <PinReminderBanner
+                      theme={theme}
+                      busy={pinReminderBusy}
+                      onSetPin={() => void dismissPinReminderBanner(true)}
+                      onLater={() => void dismissPinReminderBanner(false)}
+                    />
+                  )}
                   <DashboardView
                     accounts={accounts}
                     transactions={transactions}
@@ -959,7 +1411,36 @@ export default function App() {
                 <SecurityView
                   sessions={sessions}
                   onRevokeSession={handleRevokeSession}
+                  onPinConfigured={() => {
+                    setPinReminderVisible(false);
+                    void OnboardingService.dismissPinReminder();
+                    showToast('Transaction PIN configured.');
+                  }}
                 />
+              )}
+
+              {activeTab === 'messages' && (
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <MessagesView
+                    currentUser={{
+                      id: currentUser.id,
+                      username: currentUser.username,
+                      name: currentUser.name || customerName || currentUser.email || 'WhalesVault Client',
+                      avatarUrl: currentUser.avatarUrl,
+                    }}
+                    conversations={directConversations}
+                    onConversationsChange={setDirectConversations}
+                    selectedConversationId={activeMessageThreadId}
+                    onSelectConversation={navigateToMessageThread}
+                    onSelectTransaction={(tx) => setSelectedTransaction(tx)}
+                    onRefreshInbox={refreshDirectInbox}
+                    onShowToast={showToast}
+                    inboxLoading={directInboxLoading}
+                    inboxError={directInboxError}
+                    inboxUnavailable={directInboxUnavailable}
+                    theme={theme}
+                  />
+                </div>
               )}
 
               {activeTab === 'support' && (
@@ -970,7 +1451,7 @@ export default function App() {
                     tickets={supportTickets}
                     currentCustomer={{
                       id: currentUser.id === 'usr-demo-alexander' ? USER_PROFILE.id : currentUser.id,
-                      name: currentUser.name,
+                      name: currentUser.name || customerName || currentUser.email || 'WhalesVault Client',
                       clientTier: currentUser.clientTier || USER_PROFILE.clientTier,
                       avatarUrl: currentUser.avatarUrl
                     }}
@@ -982,7 +1463,6 @@ export default function App() {
                 </div>
               )}
             </>
-          )}
         </main>
       </div>
 
@@ -1002,6 +1482,7 @@ export default function App() {
       )}
 
       <CallOverlay manager={customerCallManager} theme={theme} />
+      <CallOverlay manager={messagesCallManager} theme={theme} />
 
       {showProfileModal && currentUser && (
         <UserProfileModal

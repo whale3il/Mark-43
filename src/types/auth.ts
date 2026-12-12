@@ -20,7 +20,20 @@ export interface AuthUser {
   memberSince: string;
   avatarUrl: string;
   emailVerified?: boolean;
-  relationshipManager: {
+  onboardingCompleted?: boolean;
+  isNewCustomer?: boolean;
+  pinReminderDismissed?: boolean;
+  pinReminderShownAt?: string | null;
+  onboarding?: {
+    completed?: boolean;
+    isNewCustomer?: boolean;
+    currentStep?: string;
+    heardAbout?: string | null;
+    intendedUse?: string | null;
+    pinReminderDismissed?: boolean;
+    pinReminderShownAt?: string | null;
+  };
+  relationshipManager?: {
     name: string;
     title: string;
     email: string;
@@ -37,12 +50,12 @@ export type AuthMode = 'login' | 'signup';
 export type SignUpStep = 'FORM' | 'VERIFICATION' | 'SUCCESS';
 
 export interface UserRegistrationPayload {
-  firstName: string;
-  lastName: string;
-  username: string;
   email: string;
-  phone: string;
   password: string;
+  firstName?: string;
+  lastName?: string;
+  username?: string;
+  phone?: string;
 }
 
 export interface LoginPayload {

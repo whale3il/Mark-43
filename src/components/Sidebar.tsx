@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   Landmark,
   ArrowRightLeft,
+  MessageSquare,
   CreditCard,
   PieChart,
   Target,
@@ -10,11 +11,8 @@ import {
   FileText,
   ShieldCheck,
   Headphones,
-  ExternalLink,
-  Layers,
   LogOut,
 } from 'lucide-react';
-import { USER_PROFILE } from '../data/mockData';
 import {
   CollapsedSidebarTooltip,
   SidebarDisplayControl,
@@ -28,6 +26,7 @@ export type NavTab =
   | 'dashboard'
   | 'accounts'
   | 'transfers'
+  | 'messages'
   | 'cards'
   | 'analytics'
   | 'goals'
@@ -41,10 +40,8 @@ const CUSTOMER_SIDEBAR_MODE_KEY = 'aureus_customer_sidebar_mode';
 interface SidebarProps {
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
-  isDesignMode: boolean;
-  setIsDesignMode: (val: boolean) => void;
-  onOpenAdvisorModal: () => void;
   supportUnreadCount?: number;
+  messagesUnreadCount?: number;
   onLogout?: () => void;
   theme?: 'dark' | 'light';
 }
@@ -52,10 +49,8 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   setActiveTab,
-  isDesignMode,
-  setIsDesignMode,
-  onOpenAdvisorModal,
   supportUnreadCount = 0,
+  messagesUnreadCount = 0,
   onLogout,
   theme = 'dark',
 }) => {
@@ -90,6 +85,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'accounts', label: 'Accounts & Vaults', icon: Landmark },
     { id: 'transfers', label: 'Transfers & Payees', icon: ArrowRightLeft },
+    {
+      id: 'messages',
+      label: 'Messages',
+      icon: MessageSquare,
+      badge: messagesUnreadCount,
+    },
     { id: 'cards', label: 'Cards & Controls', icon: CreditCard },
     { id: 'analytics', label: 'Spending Analytics', icon: PieChart },
     { id: 'goals', label: 'Goals & Budgets', icon: Target },
@@ -106,12 +107,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleSelectClientTab = (tabId: NavTab) => {
     setActiveTab(tabId);
-    if (isDesignMode) setIsDesignMode(false);
-    hideTooltip();
-  };
-
-  const handleSelectDesignMode = () => {
-    setIsDesignMode(!isDesignMode);
     hideTooltip();
   };
 
@@ -158,7 +153,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <nav className="space-y-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const isActive = activeTab === item.id && !isDesignMode;
+                const isActive = activeTab === item.id;
 
                 return (
                   <button
@@ -238,155 +233,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               })}
             </nav>
           </div>
-
-          {/* Design System Spec Link */}
-          <div
-            className={`pt-2 border-t ${
-              isLight ? 'border-slate-200/80' : 'border-neutral-800/70'
-            }`}
-          >
-            {isExpanded && (
-              <div
-                className={`px-3 pb-2 text-[11px] font-mono uppercase tracking-wider whitespace-nowrap ${
-                  isLight ? 'text-slate-400' : 'text-neutral-500'
-                }`}
-              >
-                Design & Architecture
-              </div>
-            )}
-
-            <button
-              type="button"
-              title={isCollapsed ? 'UI Design Specs & Tokens' : undefined}
-              aria-label="UI Design Specs & Tokens"
-              onMouseEnter={(e) =>
-                isCollapsed &&
-                showTooltip('UI Design Specs & Tokens', e.currentTarget)
-              }
-              onMouseLeave={hideTooltip}
-              onClick={handleSelectDesignMode}
-              className={`w-full flex items-center ${
-                isExpanded ? 'justify-between px-3' : 'justify-center px-0'
-              } py-2.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                isDesignMode
-                  ? isLight
-                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                    : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                  : isLight
-                  ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 border border-transparent'
-                  : 'text-neutral-400 hover:text-neutral-200 hover:bg-neutral-900/50 border border-transparent'
-              }`}
-            >
-              <div
-                className={`flex items-center ${
-                  isExpanded ? 'gap-3 min-w-0' : 'justify-center'
-                }`}
-              >
-                <Layers
-                  className={`w-4 h-4 shrink-0 ${
-                    isLight ? 'text-emerald-700' : 'text-emerald-400'
-                  }`}
-                />
-                {isExpanded && (
-                  <span className="truncate whitespace-nowrap">
-                    UI Design Specs & Tokens
-                  </span>
-                )}
-              </div>
-              {isExpanded && (
-                <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0 ${
-                    isLight
-                      ? 'bg-slate-100 text-slate-500 border-slate-200'
-                      : 'bg-neutral-900 text-neutral-400 border-neutral-800'
-                  }`}
-                >
-                  v2.5
-                </span>
-              )}
-            </button>
-          </div>
         </div>
 
-        {/* Bottom Section: Advisor Card, Log Out, and Sidebar Display Mode Settings */}
+        {/* Bottom Section: Log Out and Sidebar Display Mode Settings */}
         <div
           className={`pt-3 mt-3 border-t shrink-0 space-y-2.5 relative ${
             isLight ? 'border-slate-200' : 'border-neutral-800/80'
           }`}
         >
-          {isExpanded ? (
-            <div
-              className={`p-3 rounded-xl border text-xs ${
-                isLight
-                  ? 'bg-slate-50 border-slate-200 text-slate-800'
-                  : 'bg-neutral-900/70 border-neutral-800/90 text-neutral-200'
-              }`}
-            >
-              <div
-                className={`flex items-center justify-between text-[11px] mb-1.5 ${
-                  isLight ? 'text-slate-500' : 'text-neutral-400'
-                }`}
-              >
-                <span className="truncate">Private Wealth Partner</span>
-                <span className="flex h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
-              </div>
-              <div
-                className={`font-semibold truncate ${
-                  isLight ? 'text-slate-900' : 'text-neutral-200'
-                }`}
-              >
-                {USER_PROFILE.relationshipManager.name}
-              </div>
-              <div
-                className={`text-[11px] truncate ${
-                  isLight ? 'text-slate-500' : 'text-neutral-400'
-                }`}
-              >
-                {USER_PROFILE.relationshipManager.title}
-              </div>
-              <button
-                type="button"
-                onClick={onOpenAdvisorModal}
-                className={`mt-2.5 w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors border cursor-pointer ${
-                  isLight
-                    ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200 shadow-2xs'
-                    : 'bg-neutral-800 hover:bg-neutral-750 text-neutral-200 border-neutral-700/60'
-                }`}
-              >
-                <span>Live Support Desk</span>
-                <ExternalLink
-                  className={`w-3 h-3 ${
-                    isLight ? 'text-emerald-700' : 'text-emerald-400'
-                  }`}
-                />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              title={`Live Support Desk (${USER_PROFILE.relationshipManager.name})`}
-              aria-label={`Live Support Desk (${USER_PROFILE.relationshipManager.name})`}
-              onMouseEnter={(e) =>
-                isCollapsed &&
-                showTooltip(
-                  `Live Support Desk (${USER_PROFILE.relationshipManager.name})`,
-                  e.currentTarget
-                )
-              }
-              onMouseLeave={hideTooltip}
-              onClick={onOpenAdvisorModal}
-              className={`w-full flex items-center justify-center py-2.5 rounded-xl border relative cursor-pointer transition-colors ${
-                isLight
-                  ? 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-emerald-700'
-                  : 'bg-neutral-900/70 hover:bg-neutral-800 border-neutral-800 text-emerald-400'
-              }`}
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span className="absolute top-1.5 right-2.5 flex h-2 w-2 rounded-full bg-emerald-500" />
-            </button>
-          )}
-
-          {/* Log Out to Return to Sign In / Login */}
           {onLogout && (
             <button
               type="button"

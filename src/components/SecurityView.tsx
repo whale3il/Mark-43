@@ -17,11 +17,13 @@ import { BankingService, toApiError } from '../services/bankingService';
 interface SecurityViewProps {
   sessions: UserSession[];
   onRevokeSession: (sessionId: string) => void;
+  onPinConfigured?: () => void;
 }
 
 export const SecurityView: React.FC<SecurityViewProps> = ({
   sessions,
-  onRevokeSession
+  onRevokeSession,
+  onPinConfigured
 }) => {
   const [biometricsEnabled, setBiometricsEnabled] = useState(true);
   const [hardwareKeyEnabled, setHardwareKeyEnabled] = useState(true);
@@ -72,6 +74,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
     if (res.success) {
       setPinStatus('set');
       setPinMessage({ ok: true, text: 'Transaction PIN created. You will use it to authorize transfers.' });
+      onPinConfigured?.();
     } else {
       setPinMessage({ ok: false, text: toApiError(res.error).message });
     }

@@ -1,13 +1,26 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   usePrivy,
   useCreateWallet,
   useSubscribeToJwtAuthWithFlag,
 } from '@privy-io/react-auth';
 
+export interface PrivyBridgeState {
+  ready: boolean;
+  authenticated: boolean;
+  privyUserId: string | null;
+  identityVerified: boolean;
+  walletConfirmed: boolean;
+  walletAddress: string | null;
+  errorStep: 'privy' | 'wallet' | null;
+  errorMessage: string | null;
+}
+
 interface Props {
   customerId: string | null;
   authReady: boolean;
+  retryTrigger?: number;
+  onStateChange?: (state: PrivyBridgeState) => void;
 }
 
 interface ApiResult<T> {
@@ -161,6 +174,8 @@ async function registerWithRetry(
 export default function PrivyAuthBridge({
   customerId,
   authReady,
+  retryTrigger = 0,
+  onStateChange,
 }: Props) {
   const {
     ready,
@@ -173,6 +188,22 @@ export default function PrivyAuthBridge({
 
   const processingRef = useRef<string | null>(null);
   const completedRef = useRef<string | null>(null);
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+
+  const [bridgeStatus, setBridgeStatus] = useState<{
+    identityVerified: boolean;
+    walletConfirmed: boolean;
+    walletAddress: string | null;
+    errorStep: 'privy' | 'wallet' | null;
+    errorMessage: string | null;
+  }>({
+    identityVerified: false,
+    walletConfirmed: false,
+    walletAddress: null,
+    errorStep: null,
+    errorMessage: null,
+  });
 
   // Keep the latest SDK methods accessible without
   // restarting provisioning whenever function references change.
@@ -249,6 +280,11 @@ export default function PrivyAuthBridge({
             validUntil: Date.now() + ttlMs,
           };
           console.log('[PRIVY] Customer JWT received');
+          setBridgeStatus((prev) =>
+            prev.errorStep === 'privy'
+              ? { ...prev, errorStep: null, errorMessage: null }
+              : prev
+          );
           return result.token;
         } catch (error) {
           console.warn(`[PRIVY] JWT request failed (${attempt}/3):`, error);
@@ -257,6 +293,11 @@ export default function PrivyAuthBridge({
       }
 
       jwtCacheRef.current = null;
+      setBridgeStatus((prev) => ({
+        ...prev,
+        errorStep: 'privy',
+        errorMessage: 'Unable to obtain a Privy authentication token.',
+      }));
       return undefined;
     })();
 
@@ -266,13 +307,48 @@ export default function PrivyAuthBridge({
     } finally {
       if (jwtRequestRef.current === request) jwtRequestRef.current = null;
     }
-  }, [authReady, customerId]);
+  }, [authReady, customerId, retryTrigger]);
 
   useSubscribeToJwtAuthWithFlag({
     isAuthenticated: authReady && Boolean(customerId),
     isLoading: !authReady,
     getExternalJwt,
   });
+
+  // Emit real-time Privy & wallet lifecycle state to onboarding readiness tracker.
+  useEffect(() => {
+    onStateChangeRef.current?.({
+      ready,
+      authenticated,
+      privyUserId: user?.id ?? null,
+      identityVerified: bridgeStatus.identityVerified,
+      walletConfirmed: bridgeStatus.walletConfirmed,
+      walletAddress: bridgeStatus.walletAddress,
+      errorStep: bridgeStatus.errorStep,
+      errorMessage: bridgeStatus.errorMessage,
+    });
+  }, [
+    ready,
+    authenticated,
+    user?.id,
+    bridgeStatus.identityVerified,
+    bridgeStatus.walletConfirmed,
+    bridgeStatus.walletAddress,
+    bridgeStatus.errorStep,
+    bridgeStatus.errorMessage,
+  ]);
+
+  // Clear cached JWT when parent triggers a retry.
+  useEffect(() => {
+    if (retryTrigger > 0) {
+      jwtCacheRef.current = null;
+      setBridgeStatus((prev) => ({
+        ...prev,
+        errorStep: null,
+        errorMessage: null,
+      }));
+    }
+  }, [retryTrigger]);
 
   // 2. Display authentication status for troubleshooting.
   useEffect(() => {
@@ -359,6 +435,12 @@ export default function PrivyAuthBridge({
         console.log(
           '[PRIVY] Customer identity verified'
         );
+        setBridgeStatus((prev) => ({
+          ...prev,
+          identityVerified: true,
+          errorStep: null,
+          errorMessage: null,
+        }));
 
         // 5. Retrieve an existing embedded Ethereum wallet.
         const existingWallet =
@@ -403,6 +485,13 @@ export default function PrivyAuthBridge({
               );
 
               completedRef.current = identityKey;
+              setBridgeStatus({
+                identityVerified: true,
+                walletConfirmed: true,
+                walletAddress: result.data.address,
+                errorStep: null,
+                errorMessage: null,
+              });
               return;
             }
           } else {
@@ -453,6 +542,13 @@ export default function PrivyAuthBridge({
         }
 
         completedRef.current = identityKey;
+        setBridgeStatus({
+          identityVerified: true,
+          walletConfirmed: true,
+          walletAddress: registered.address,
+          errorStep: null,
+          errorMessage: null,
+        });
 
         console.log(
           '[WALLET] Successfully registered:',
@@ -468,6 +564,14 @@ export default function PrivyAuthBridge({
             '[WALLET] Provisioning failed:',
             error
           );
+          setBridgeStatus((prev) => ({
+            ...prev,
+            errorStep: 'wallet',
+            errorMessage:
+              error instanceof Error
+                ? error.message
+                : 'Wallet registration failed.',
+          }));
         }
       } finally {
         if (processingRef.current === identityKey) {
@@ -493,6 +597,7 @@ export default function PrivyAuthBridge({
     ready,
     authenticated,
     user?.id,
+    retryTrigger,
   ]);
 
   return null;
