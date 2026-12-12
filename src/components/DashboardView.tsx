@@ -305,8 +305,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div
         className={`rounded-2xl border p-6 md:p-8 backdrop-blur-md relative overflow-hidden transition-colors ${
           isLight
-            ? 'border-slate-200 bg-gradient-to-b from-white to-slate-50/90 shadow-sm'
-            : 'border-neutral-800 bg-gradient-to-b from-neutral-900/90 to-neutral-950'
+            ? 'border-slate-200 bg-white shadow-sm'
+            : 'border-neutral-800 bg-neutral-900'
         }`}
       >
         <div

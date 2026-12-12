@@ -846,6 +846,7 @@ const customer = await AuthService.getCurrentUser();
                     onSelectTransaction={(tx) => setSelectedTransaction(tx)}
                     onNavigateTab={(tab) => setActiveTab(tab)}
                     onPayBillQuick={handlePayBill}
+                    theme={theme}
                   />
                 </div>
               )}
