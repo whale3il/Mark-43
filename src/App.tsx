@@ -38,6 +38,7 @@ import { TransactionReceiptModal } from './components/TransactionReceiptModal';
 import { OpenVaultModal } from './components/OpenVaultModal';
 import { LoginView } from './components/auth/LoginView';
 import { SignUpView } from './components/auth/SignUpView';
+import { LandingPage } from './components/LandingPage';
 import { WelcomeOnboardingView } from './components/onboarding/WelcomeOnboardingView';
 import { AccountReadinessView } from './components/onboarding/AccountReadinessView';
 import { PinReminderBanner } from './components/onboarding/PinReminderBanner';
@@ -63,11 +64,14 @@ import {
   CUSTOMER_TAB_STORAGE_KEY,
   DASHBOARD_ROUTE,
   HistoryWindow,
+  PublicAuthMode,
   buildCustomerPath,
+  buildPublicAuthPath,
   createCustomerRouter,
   hasParent,
   makeRoute,
   parseCustomerLocation,
+  parsePublicAuthPath,
   CustomerRoute,
 } from './utils/customerNavigation';
 import { CallOverlay } from './components/support/CallOverlay';
@@ -89,6 +93,14 @@ const READINESS_DONE_PREFIX = 'whalesVault:readiness-complete:';
 function readInitialRouteState(): CustomerRoute {
   if (typeof window === 'undefined') return DASHBOARD_ROUTE;
   return parseCustomerLocation(window.location.pathname, window.location.search) ?? DASHBOARD_ROUTE;
+}
+
+function readInitialAuthMode(): PublicAuthMode {
+  if (typeof window === 'undefined') return 'landing';
+  const publicMode = parsePublicAuthPath(window.location.pathname);
+  if (publicMode) return publicMode;
+  if (parseCustomerLocation(window.location.pathname, window.location.search)) return 'login';
+  return 'landing';
 }
 
 function isReadinessMarkedComplete(userId: string): boolean {
@@ -187,6 +199,19 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
+      if (!currentUserRef.current) {
+        const publicMode = parsePublicAuthPath(window.location.pathname);
+        if (publicMode) {
+          setAuthMode(publicMode);
+          return;
+        }
+        if (parseCustomerLocation(window.location.pathname, window.location.search)) {
+          setAuthMode('login');
+          return;
+        }
+        setAuthMode('landing');
+        return;
+      }
       const next = router.current();
       if (next) applyRoute(next);
       else applyRoute(DASHBOARD_ROUTE); // '/' or an unknown path: no page chosen
@@ -224,6 +249,8 @@ export default function App() {
   const messagesUnreadCount = directConversations.reduce((sum, c) => sum + c.unreadCount, 0);
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const currentUserRef = useRef<AuthUser | null>(null);
+  currentUserRef.current = currentUser;
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authAttempt, setAuthAttempt] = useState(0);
@@ -231,7 +258,26 @@ export default function App() {
   const googleRedirectHandled = useRef(false);
   const wasGoogleRedirectRef = useRef(false);
   const sessionRestore = useRef<ReturnType<typeof AuthService.restoreCustomerSession> | null>(null);
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [authMode, setAuthMode] = useState<PublicAuthMode>(() => readInitialAuthMode());
+
+  const navigateAuth = useCallback((nextMode: PublicAuthMode, historyMode: 'push' | 'replace' = 'push') => {
+    setAuthMode(nextMode);
+    if (typeof window === 'undefined') return;
+    const target = buildPublicAuthPath(nextMode);
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (current === target) return;
+    const rawIdx = (window.history.state as { wv?: number; idx?: number } | null)?.idx;
+    const idx = Number.isInteger(rawIdx) ? (rawIdx as number) : 0;
+    try {
+      if (historyMode === 'replace') {
+        window.history.replaceState({ wv: 1, idx }, '', target);
+      } else {
+        window.history.pushState({ wv: 1, idx: idx + 1 }, '', target);
+      }
+    } catch {
+      // Ignore History API restrictions in embedded contexts.
+    }
+  }, []);
 
   const [postAuthStage, setPostAuthStage] = useState<PostAuthStage>('idle');
   const [onboardingState, setOnboardingState] = useState<BackendOnboardingState | null>(null);
@@ -719,7 +765,7 @@ export default function App() {
     setPinReminderVisible(false);
     setPinReminderBusy(false);
     pinStatusCheckedUserRef.current = null;
-    setAuthMode('login');
+    setAuthMode('landing');
     setMobileMenuOpen(false);
     showToast('Session locked. Signed out successfully.');
   };
@@ -1028,20 +1074,31 @@ export default function App() {
             setAccounts(INITIAL_ACCOUNTS);
             void beginPostAuthFlow(user, 'signup');
           }}
-          onNavigateToLogin={() => setAuthMode('login')}
+          onNavigateToLogin={() => navigateAuth('login')}
+          onBackToLanding={() => navigateAuth('landing')}
+          theme={theme}
+        />
+      );
+    }
+
+    if (authMode === 'login') {
+      return withPrivy(
+        <LoginView
+          onSuccess={(user) => {
+            setAccounts(INITIAL_ACCOUNTS);
+            void beginPostAuthFlow(user, 'login');
+          }}
+          onNavigateToSignUp={() => navigateAuth('signup')}
+          onBackToLanding={() => navigateAuth('landing')}
           theme={theme}
         />
       );
     }
 
     return withPrivy(
-      <LoginView
-        onSuccess={(user) => {
-          setAccounts(INITIAL_ACCOUNTS);
-          void beginPostAuthFlow(user, 'login');
-        }}
-        onNavigateToSignUp={() => setAuthMode('signup')}
-        theme={theme}
+      <LandingPage
+        onGetStarted={() => navigateAuth('signup')}
+        onSignIn={() => navigateAuth('login')}
       />
     );
   }

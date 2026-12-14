@@ -186,7 +186,10 @@ export class OnboardingService {
     }
 
     if (payload.completed) {
-      const done = await apiRequest<WelcomeApiState>('/welcome/complete', { method: 'POST' });
+      const done = await apiRequest<WelcomeApiState>('/welcome/complete', {
+        method: 'POST',
+        body: {},
+      });
       if (!done.success) {
         return { success: false, pendingBackendIntegration: false, error: extractMessage(done.error, 'Unable to complete onboarding.') };
       }
@@ -222,7 +225,10 @@ export class OnboardingService {
    * is being shown. Only the first call per customer (any device/tab) returns show:true.
    */
   static async claimPinReminder(): Promise<{ success: boolean; show: boolean; error?: string }> {
-    const res = await apiRequest<{ show: boolean }>('/security/transaction-pin/reminder/claim', { method: 'POST' });
+    const res = await apiRequest<{ show: boolean }>('/security/transaction-pin/reminder/claim', {
+      method: 'POST',
+      body: {},
+    });
     if (res.success) return { success: true, show: Boolean(res.data?.show) };
     return { success: false, show: false, error: extractMessage(res.error, 'Unable to check the PIN reminder.') };
   }

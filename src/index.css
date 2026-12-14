@@ -211,3 +211,50 @@ html.light .bg-neutral-950\/80,
 .light .bg-neutral-950\/80 {
   background-color: rgba(15, 23, 42, 0.6) !important;
 }
+
+/* Subtle atmospheric water motion for WhalesVault landing hero */
+@keyframes wvOceanDrift {
+  0% {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.06) translate3d(-0.8%, -0.5%, 0);
+  }
+  100% {
+    transform: scale(1.03) translate3d(0.4%, 0.3%, 0);
+  }
+}
+
+@keyframes wvWaterShimmer {
+  0% {
+    opacity: 0.25;
+    transform: translate3d(-2%, 0, 0);
+  }
+  50% {
+    opacity: 0.45;
+    transform: translate3d(2%, 1%, 0);
+  }
+  100% {
+    opacity: 0.25;
+    transform: translate3d(-2%, 0, 0);
+  }
+}
+
+.wv-ocean-drift {
+  animation: wvOceanDrift 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.wv-water-shimmer {
+  animation: wvWaterShimmer 14s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wv-ocean-drift,
+  .wv-water-shimmer {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+

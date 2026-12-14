@@ -9,6 +9,10 @@
 export type RealtimeHandler = (eventType: string, payload: any) => void;
 
 export const REALTIME_URL =
+  (typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true' &&
+    '/api/realtime') ||
   (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_REALTIME_URL) ||
   '/api/realtime';
 

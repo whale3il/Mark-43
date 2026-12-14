@@ -5,6 +5,13 @@
  * Defaults to the local Express server.
  */
 function resolveApiBaseUrl(): string {
+  if (
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true'
+  ) {
+    return '/api';
+  }
   const env = (import.meta as { env?: Record<string, string | undefined> }).env;
   const raw = String(env?.VITE_API_URL || env?.VITE_API_BASE_URL || '')
     .trim()

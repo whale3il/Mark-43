@@ -29,11 +29,14 @@ interface RegisteredWallet {
   chainId: number;
 }
 
-const API_URL = (
-  import.meta.env.VITE_API_URL || 'http://localhost:5000'
-)
-  .replace(/\/+$/, '')
-  .replace(/\/api$/, '');
+const API_URL =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true'
+    ? ''
+    : (import.meta.env.VITE_API_URL || 'http://localhost:5000')
+        .replace(/\/+$/, '')
+        .replace(/\/api$/, '');
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));

@@ -51,11 +51,14 @@ export const CHAIN_ID = 84532;
 const USDC_CONTRACT =
   '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 
-const API_URL = (
-  import.meta.env.VITE_API_URL || 'http://localhost:5000'
-)
-  .replace(/\/+$/, '')
-  .replace(/\/api$/, '');
+const API_URL =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true'
+    ? ''
+    : (import.meta.env.VITE_API_URL || 'http://localhost:5000')
+        .replace(/\/+$/, '')
+        .replace(/\/api$/, '');
 
 const ADDRESS_REGEX = /^0x[a-fA-F0-9]{40}$/;
 

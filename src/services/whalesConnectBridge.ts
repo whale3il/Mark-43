@@ -41,7 +41,23 @@ export interface BridgeOptions {
   onError(message: string): void;
 }
 
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+const USE_SAME_ORIGIN_PROXY =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true';
+
+const API_BASE = USE_SAME_ORIGIN_PROXY
+  ? ''
+  : (import.meta.env.VITE_API_URL || 'http://localhost:5000')
+      .replace(/\/+$/, '')
+      .replace(/\/api$/, '');
+
+function buildBridgeUrl(path: string): URL {
+  const base =
+    API_BASE ||
+    (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
+  return new URL(path, base);
+}
 const ABLY_AUTH_PATH = import.meta.env.VITE_SUPPORT_ABLY_AUTH_PATH || '/api/ably/token';
 // WhalesConnect used /api/conversations/:id/messages/sync and support:<id>.
 // Override these via env if WhalesVault uses different route / channel schemes.
@@ -86,7 +102,7 @@ export class WhalesConnectBridge {
         let cursor: string | null = null;
         do {
           const path = `${HISTORY_PATH}/${encodeURIComponent(this.options.conversationId)}/messages/sync`;
-          const url = new URL(path, API_BASE);
+          const url = buildBridgeUrl(path);
           if (cursor) url.searchParams.set('cursor', cursor);
           const response = await fetch(url.toString(), {credentials: 'include', cache: 'no-store'});
           if (!response.ok) throw new Error(`Message synchronization failed (${response.status}).`);
@@ -115,7 +131,7 @@ export class WhalesConnectBridge {
       autoConnect: true,
       authCallback: async (_tokenParams, callback) => {
         try {
-          const url = new URL(ABLY_AUTH_PATH, API_BASE);
+          const url = buildBridgeUrl(ABLY_AUTH_PATH);
           url.searchParams.set('conversationId', conversationId);
           const response = await fetch(url.toString(), {
             method: 'GET', credentials: 'include', cache: 'no-store',

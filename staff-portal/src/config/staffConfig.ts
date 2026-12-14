@@ -37,6 +37,11 @@ function normalizeStaffApiOrigin(raw?: string): string {
 /**
  * WhalesVault Express backend configuration.
  */
+const USE_SAME_ORIGIN_PROXY =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true';
+
 const RAW_STAFF_API_BASE =
   import.meta.env.VITE_STAFF_API_URL ||
   import.meta.env.VITE_API_URL ||
@@ -46,9 +51,15 @@ export const STAFF_CONFIG = {
   appName: 'WhalesVault Staff Portal',
   appSubtitle: 'Support Operations Desk',
 
-  apiOrigin: normalizeStaffApiOrigin(RAW_STAFF_API_BASE),
+  apiOrigin: USE_SAME_ORIGIN_PROXY
+    ? typeof window !== 'undefined'
+      ? window.location.origin
+      : ''
+    : normalizeStaffApiOrigin(RAW_STAFF_API_BASE),
 
-  apiBaseUrl: normalizeStaffApiBaseUrl(RAW_STAFF_API_BASE),
+  apiBaseUrl: USE_SAME_ORIGIN_PROXY
+    ? '/api'
+    : normalizeStaffApiBaseUrl(RAW_STAFF_API_BASE),
 
   // Preserve existing storage keys to avoid losing saved preferences.
   themeStorageKey: 'aureus_theme',

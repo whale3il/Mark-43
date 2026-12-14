@@ -27,8 +27,9 @@ import { supabase } from "../../lib/supbase";
 interface LoginViewProps {
   onSuccess: (user: AuthUser) => void;
   onNavigateToSignUp: () => void;
+  onBackToLanding?: () => void;
   theme: 'dark' | 'light';
-  toggleTheme: () => void;
+  toggleTheme?: () => void;
 }
 
 // useEffect(() => {
@@ -52,6 +53,7 @@ interface LoginViewProps {
 export const LoginView: React.FC<LoginViewProps> = ({
   onSuccess,
   onNavigateToSignUp,
+  onBackToLanding,
   theme,
   toggleTheme
 }) => {
@@ -244,48 +246,86 @@ const triggerGoogleAuth = async () => {
     >
       {/* Top Header Bar */}
       <header className="flex items-center justify-between max-w-5xl w-full mx-auto">
-        <div className="flex items-center gap-3">
-          <div
-            className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
-              isLight ? 'bg-white border-slate-200 shadow-sm text-emerald-600' : 'bg-neutral-900 border-neutral-800 shadow-md text-emerald-400'
-            }`}
-          >
-            <span className="text-base font-bold tracking-wider font-mono">WV</span>
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className={`text-base font-bold tracking-tight font-sans ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
-                WhalesVault
-              </span>
-              <span
-                className={`text-[10px] font-medium tracking-wider uppercase px-1.5 py-0.5 rounded border font-mono ${
-                  isLight
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
-                }`}
-              >
-                Private Bank
-              </span>
-            </div>
-            <p className={`text-[11px] hidden sm:block ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>
-              Institutional Sovereign Wealth & Clearing
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3">
+        {onBackToLanding ? (
           <button
             type="button"
-            onClick={toggleTheme}
-            className={`p-2 rounded-lg border transition-all ${
-              isLight
-                ? 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                : 'border-neutral-800 bg-neutral-900/80 text-neutral-400 hover:text-neutral-100 hover:bg-neutral-850'
-            }`}
-            title="Toggle Light / Dark Theme"
+            onClick={onBackToLanding}
+            className="flex items-center gap-3 text-left group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-xl"
+            title="Return to WhalesVault home"
           >
-            {isLight ? <Moon className="w-4 h-4 text-sky-500" /> : <Sun className="w-4 h-4 text-amber-400" />}
+            <div
+              className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+                isLight ? 'bg-white border-slate-200 shadow-sm text-emerald-600' : 'bg-neutral-900 border-neutral-800 shadow-md text-emerald-400 group-hover:border-emerald-500/40 transition-colors'
+              }`}
+            >
+              <span className="text-base font-bold tracking-wider font-mono">WV</span>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className={`text-base font-bold tracking-tight font-sans ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
+                  WhalesVault
+                </span>
+                <span
+                  className={`text-[10px] font-medium tracking-wider uppercase px-1.5 py-0.5 rounded border font-mono ${
+                    isLight
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                  }`}
+                >
+                  Private Bank
+                </span>
+              </div>
+              <p className={`text-[11px] hidden sm:block ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>
+                Institutional Sovereign Wealth & Clearing
+              </p>
+            </div>
           </button>
+        ) : (
+          <div className="flex items-center gap-3">
+            <div
+              className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+                isLight ? 'bg-white border-slate-200 shadow-sm text-emerald-600' : 'bg-neutral-900 border-neutral-800 shadow-md text-emerald-400'
+              }`}
+            >
+              <span className="text-base font-bold tracking-wider font-mono">WV</span>
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className={`text-base font-bold tracking-tight font-sans ${isLight ? 'text-slate-900' : 'text-neutral-100'}`}>
+                  WhalesVault
+                </span>
+                <span
+                  className={`text-[10px] font-medium tracking-wider uppercase px-1.5 py-0.5 rounded border font-mono ${
+                    isLight
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                  }`}
+                >
+                  Private Bank
+                </span>
+              </div>
+              <p className={`text-[11px] hidden sm:block ${isLight ? 'text-slate-500' : 'text-neutral-500'}`}>
+                Institutional Sovereign Wealth & Clearing
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center gap-3">
+          {toggleTheme && (
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className={`p-2 rounded-lg border transition-all ${
+                isLight
+                  ? 'border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  : 'border-neutral-800 bg-neutral-900/80 text-neutral-400 hover:text-neutral-100 hover:bg-neutral-850'
+              }`}
+              title="Toggle Light / Dark Theme"
+            >
+              {isLight ? <Moon className="w-4 h-4 text-sky-500" /> : <Sun className="w-4 h-4 text-amber-400" />}
+            </button>
+          )}
         </div>
       </header>
 

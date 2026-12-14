@@ -15,10 +15,16 @@ test('overview: placeholders never count as usable', () => {
 });
 
 test('onboarding service: contract against mocked fetch', async () => {
-  const calls: { url: string; method: string; body: any }[] = [];
+  const calls: { url: string; method: string; body: any; contentType: string | null }[] = [];
   const welcome = (status: string) => ({ success: true, data: { status, required: status === 'PENDING', username: 'wv_x', firstName: 'A', lastName: 'B', displayName: 'A B', avatarUrl: null, heardAbout: null, intendedUse: null, skippedSteps: [], steps: { name: { done: true } }, canComplete: true } });
   (globalThis as any).fetch = async (url: string, init: any) => {
-    calls.push({ url, method: init?.method ?? 'GET', body: init?.body instanceof FormData ? 'FORM' : init?.body ? JSON.parse(init.body) : null });
+    const headers = new Headers(init?.headers || {});
+    calls.push({
+      url,
+      method: init?.method ?? 'GET',
+      body: init?.body instanceof FormData ? 'FORM' : init?.body ? JSON.parse(init.body) : null,
+      contentType: headers.get('content-type'),
+    });
     const path = new URL(url).pathname;
     const payload = path.endsWith('/reminder/claim') ? { success: true, data: { show: true } } : welcome(path.endsWith('/complete') ? 'COMPLETE' : 'PENDING');
     return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => payload };
@@ -33,10 +39,17 @@ test('onboarding service: contract against mocked fetch', async () => {
   assert.equal(saved.success, true);
   const patch = calls.find((c) => c.method === 'PATCH')!;
   assert.deepEqual(patch.body, { firstName: 'A', lastName: 'B', intendedUse: 'savings', skip: ['heardAbout', 'photo'] });
-  assert.ok(calls.some((c) => new URL(c.url).pathname === '/api/welcome/complete' && c.method === 'POST'));
+  const completeCall = calls.find((c) => new URL(c.url).pathname === '/api/welcome/complete' && c.method === 'POST')!;
+  assert.ok(completeCall);
+  assert.deepEqual(completeCall.body, {});
+  assert.equal(completeCall.contentType, 'application/json');
 
   const claim = await OnboardingService.claimPinReminder();
   assert.deepEqual(claim, { success: true, show: true });
+  const claimCall = calls.find((c) => new URL(c.url).pathname === '/api/security/transaction-pin/reminder/claim' && c.method === 'POST')!;
+  assert.ok(claimCall);
+  assert.deepEqual(claimCall.body, {});
+  assert.equal(claimCall.contentType, 'application/json');
 });
 
 test('onboarding service: a failed lookup is an error, never "completed"', async () => {

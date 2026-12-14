@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildCustomerPath, createCustomerRouter, makeRoute, parentRoute, parseCustomerLocation, safeInternalPath, DASHBOARD_ROUTE,
+  buildCustomerPath, buildPublicAuthPath, createCustomerRouter, makeRoute, parentRoute, parseCustomerLocation, parsePublicAuthPath, safeInternalPath, DASHBOARD_ROUTE, CREATE_ACCOUNT_PATH, SIGN_IN_PATH,
   type HistoryWindow,
 } from '../utils/customerNavigation';
 
@@ -80,7 +80,7 @@ test('sign-in cleanup replaces callback/legacy entries; Back never returns to th
 test('protected link opened directly keeps its destination; only safe internal paths are accepted', () => {
   assert.equal(safeInternalPath('/accounts/savings'), '/accounts/savings');
   assert.equal(safeInternalPath('/messages/t1'), '/messages/t1');
-  for (const bad of ['https://evil.test/', '//evil.test', '/\\evil', 'javascript:alert(1)', '/auth/callback', '/admin', '', null, 5]) assert.equal(safeInternalPath(bad as any), null, String(bad));
+  for (const bad of ['https://evil.test/', '//evil.test', '/\\evil', 'javascript:alert(1)', '/auth/callback', '/create-account', '/signup', '/login', '/signin', '/admin', '', null, 5]) assert.equal(safeInternalPath(bad as any), null, String(bad));
 });
 
 test('sign-out resets the URL so Back/Forward cannot show a protected page', () => {
@@ -89,4 +89,16 @@ test('sign-out resets the URL so Back/Forward cannot show a protected page', () 
   r.reset();
   assert.equal(b.url(), '/');
   assert.equal(r.current(), null);                       // '/' is not a page: the auth gate (signed out) decides what shows
+});
+
+test('public auth routes parse and build landing, create-account, and login cleanly', () => {
+  assert.equal(parsePublicAuthPath('/'), 'landing');
+  assert.equal(parsePublicAuthPath('/create-account'), 'signup');
+  assert.equal(parsePublicAuthPath('/signup'), 'signup');
+  assert.equal(parsePublicAuthPath('/login'), 'login');
+  assert.equal(parsePublicAuthPath('/signin'), 'login');
+  assert.equal(parsePublicAuthPath('/accounts/savings'), null);
+  assert.equal(buildPublicAuthPath('landing'), '/');
+  assert.equal(buildPublicAuthPath('signup'), CREATE_ACCOUNT_PATH);
+  assert.equal(buildPublicAuthPath('login'), SIGN_IN_PATH);
 });

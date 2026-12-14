@@ -123,6 +123,25 @@ export function safeInternalPath(value: unknown): string | null {
   return route ? buildCustomerPath(route) : null;
 }
 
+export type PublicAuthMode = 'landing' | 'login' | 'signup';
+
+export const CREATE_ACCOUNT_PATH = '/create-account';
+export const SIGN_IN_PATH = '/login';
+
+export function parsePublicAuthPath(pathname: string): PublicAuthMode | null {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/') return 'landing';
+  if (clean === CREATE_ACCOUNT_PATH || clean === '/signup') return 'signup';
+  if (clean === SIGN_IN_PATH || clean === '/signin') return 'login';
+  return null;
+}
+
+export function buildPublicAuthPath(mode: PublicAuthMode): string {
+  if (mode === 'signup') return CREATE_ACCOUNT_PATH;
+  if (mode === 'login') return SIGN_IN_PATH;
+  return '/';
+}
+
 // ---- History API wrapper ---------------------------------------------------------------------------------------------
 
 export interface HistoryWindow {

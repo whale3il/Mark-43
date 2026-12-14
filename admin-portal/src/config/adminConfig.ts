@@ -21,6 +21,11 @@ function normalizeAdminApiBaseUrl(raw?: string): string {
   return base.endsWith('/api') ? base : `${base}/api`;
 }
 
+const USE_SAME_ORIGIN_PROXY =
+  typeof import.meta !== 'undefined' &&
+  import.meta.env &&
+  import.meta.env.VITE_STUDIO_SAME_ORIGIN_PROXY === 'true';
+
 const RAW_ADMIN_API_BASE =
   (typeof import.meta !== 'undefined' &&
     import.meta.env &&
@@ -34,11 +39,15 @@ export const ADMIN_CONFIG = {
 
   appSubtitle: 'Executive Operations Console',
 
-  apiOrigin: String(RAW_ADMIN_API_BASE)
-    .trim()
-    .replace(/\/+$/, ''),
+  apiOrigin: USE_SAME_ORIGIN_PROXY
+    ? typeof window !== 'undefined'
+      ? window.location.origin
+      : ''
+    : String(RAW_ADMIN_API_BASE).trim().replace(/\/+$/, ''),
 
-  apiBaseUrl: normalizeAdminApiBaseUrl(RAW_ADMIN_API_BASE),
+  apiBaseUrl: USE_SAME_ORIGIN_PROXY
+    ? '/api'
+    : normalizeAdminApiBaseUrl(RAW_ADMIN_API_BASE),
 
   themeStorageKey: 'whalesvault_admin_theme',
 
