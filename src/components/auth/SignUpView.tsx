@@ -20,6 +20,7 @@ import { supabase } from '../../lib/supbase';
 interface SignUpViewProps {
   onSuccess: (user: AuthUser) => void;
   onNavigateToLogin: () => void;
+  onBackToLanding?: () => void;
   theme?: 'dark' | 'light';
   toggleTheme?: () => void;
 }
@@ -29,6 +30,7 @@ type SignUpStep = 'FORM' | 'VERIFICATION';
 export const SignUpView: React.FC<SignUpViewProps> = ({
   onSuccess,
   onNavigateToLogin,
+  onBackToLanding,
   theme = 'dark',
 }) => {
   const [step, setStep] = useState<SignUpStep>('FORM');
@@ -321,6 +323,7 @@ export const SignUpView: React.FC<SignUpViewProps> = ({
 
   return (
     <AuthSplitLayout
+      onBackToLanding={onBackToLanding}
       theme={theme}
       headline={step === 'VERIFICATION' ? 'Verify your email' : 'Open your vault'}
       subtitle={

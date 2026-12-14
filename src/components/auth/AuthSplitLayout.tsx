@@ -8,6 +8,7 @@ interface AuthSplitLayoutProps {
   subtitle: string;
   topActionLabel?: string;
   onTopAction?: () => void;
+  onBackToLanding?: () => void;
   videoEyebrow?: string;
   videoCaption?: string;
   children: React.ReactNode;
@@ -19,11 +20,33 @@ export const AuthSplitLayout: React.FC<AuthSplitLayoutProps> = ({
   subtitle,
   topActionLabel,
   onTopAction,
+  onBackToLanding,
   videoEyebrow,
   videoCaption,
   children,
 }) => {
   const isLight = theme === 'light';
+  const brand = (
+    <>
+      <span
+        className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
+          isLight
+            ? 'bg-white border-slate-200 text-emerald-600 shadow-xs'
+            : 'bg-neutral-900 border-neutral-800 text-emerald-400'
+        }`}
+      >
+        <span className="text-sm font-bold tracking-wider font-mono">WV</span>
+      </span>
+      <span
+        className={`text-lg font-medium tracking-tight whitespace-nowrap ${
+          isLight ? 'text-slate-900' : 'text-neutral-100'
+        }`}
+        style={{ fontFamily: 'var(--font-serif)' }}
+      >
+        WhalesVault
+      </span>
+    </>
+  );
 
   return (
     <div
@@ -33,25 +56,13 @@ export const AuthSplitLayout: React.FC<AuthSplitLayoutProps> = ({
     >
       {/* Minimal unauthenticated top bar */}
       <header className="w-full max-w-[1360px] mx-auto px-5 sm:px-8 py-5 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div
-            className={`flex h-9 w-9 items-center justify-center rounded-xl border ${
-              isLight
-                ? 'bg-white border-slate-200 text-emerald-600 shadow-xs'
-                : 'bg-neutral-900 border-neutral-800 text-emerald-400'
-            }`}
-          >
-            <span className="text-sm font-bold tracking-wider font-mono">WV</span>
-          </div>
-          <span
-            className={`text-lg font-medium tracking-tight whitespace-nowrap ${
-              isLight ? 'text-slate-900' : 'text-neutral-100'
-            }`}
-            style={{ fontFamily: 'var(--font-serif)' }}
-          >
-            WhalesVault
-          </span>
-        </div>
+        {onBackToLanding ? (
+          <button type="button" onClick={onBackToLanding} aria-label="WhalesVault home" className="flex items-center gap-2.5 rounded-xl">
+            {brand}
+          </button>
+        ) : (
+          <div className="flex items-center gap-2.5">{brand}</div>
+        )}
 
         {topActionLabel && onTopAction && (
           <div className="flex items-center gap-2.5 shrink-0">
