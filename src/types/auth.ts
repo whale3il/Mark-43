@@ -37,11 +37,11 @@ export type AuthMode = 'login' | 'signup';
 export type SignUpStep = 'FORM' | 'VERIFICATION' | 'SUCCESS';
 
 export interface UserRegistrationPayload {
-  firstName: string;
-  lastName: string;
-  username: string;
+  firstName?: string;
+  lastName?: string;
+  username?: string;
   email: string;
-  phone: string;
+  phone?: string;
   password: string;
 }
 
