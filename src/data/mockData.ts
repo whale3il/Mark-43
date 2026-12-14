@@ -17,7 +17,6 @@ import {
   SavingsGoal,
   BudgetCategory,
   BankNotification,
-  BankStatement,
   UserSession
 } from '../types/banking';
 import {
@@ -418,34 +417,6 @@ export const INITIAL_NOTIFICATIONS: BankNotification[] = [
 ];
 
 // -----------------------------------------------------------------------------
-// 10. Statements & Documents
-// -----------------------------------------------------------------------------
-export const INITIAL_STATEMENTS: BankStatement[] = [
-  {
-    id: 'stmt-1',
-    month: 'February',
-    year: 2026,
-    accountName: 'Premier Liquidity Checking (USD)',
-    startingBalance: 245000.00,
-    closingBalance: 284520.40,
-    totalInflow: 188400.00,
-    totalOutflow: 148879.60,
-    fileName: 'Aureus_Statement_Feb_2026_Checking.pdf',
-    fileSize: '1.4 MB'
-  },
-  {
-    id: 'stmt-2',
-    month: 'January',
-    year: 2026,
-    accountName: 'Premier Liquidity Checking (USD)',
-    startingBalance: 210000.00,
-    closingBalance: 245000.00,
-    totalInflow: 195000.00,
-    totalOutflow: 160000.00,
-    fileName: 'Aureus_Statement_Jan_2026_Checking.pdf',
-    fileSize: '1.4 MB'
-  }
-];
 
 export interface TaxDocumentItem {
   name: string;

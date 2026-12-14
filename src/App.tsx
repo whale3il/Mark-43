@@ -1,14 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   INITIAL_ACCOUNTS,
   INITIAL_TRANSACTIONS,
   INITIAL_BENEFICIARIES,
-  INITIAL_CARDS,
   INITIAL_BILLS,
-  INITIAL_SAVINGS_GOALS,
-  INITIAL_BUDGETS,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_STATEMENTS,
   INITIAL_SESSIONS,
   USER_PROFILE,
   INITIAL_TICKETS
@@ -36,17 +31,20 @@ import { CardsView } from './components/CardsView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { SavingsBudgetsView } from './components/SavingsBudgetsView';
 import { BillsView } from './components/BillsView';
-import { StatementsView } from './components/StatementsView';
 import { SecurityView } from './components/SecurityView';
 import { SupportView } from './components/SupportView';
-import { DesignSpecView } from './components/DesignSpecView';
+import { MessagesView } from './components/MessagesView';
 import { TransactionReceiptModal } from './components/TransactionReceiptModal';
 import { OpenVaultModal } from './components/OpenVaultModal';
 import { LoginView } from './components/auth/LoginView';
 import { SignUpView } from './components/auth/SignUpView';
+import { WelcomeOnboardingView } from './components/onboarding/WelcomeOnboardingView';
+import { AccountReadinessView } from './components/onboarding/AccountReadinessView';
+import { PinReminderBanner } from './components/onboarding/PinReminderBanner';
 import { UserProfileModal } from './components/UserProfileModal';
 import { AuthService } from './services/authService';
 import { BankingService } from './services/bankingService';
+import { OnboardingService } from './services/onboardingService';
 import { SupportService } from './services/supportService';
 import { getSupportStaffDirectory } from './services/supportStaffDirectoryService';
 import { realtimeClient } from './services/realtimeClient';
@@ -54,38 +52,159 @@ import { mergeMessages } from './services/supportNormalizers';
 import { createInboxRealtime } from './services/ablyService';
 import { buildApiUrl } from './services/apiClient';
 import { customerCallManager, setCustomerPeerNameResolver } from './services/customerCallService';
+import { messagesCallManager, setMessagesCallPeerNameResolver } from './services/messagesCallService';
+import {
+  MessagesService,
+  mergeDirectMessages,
+  subscribeCrossTabSync,
+} from './services/messagesService';
+import { DirectConversation } from './types/messages';
+import {
+  CUSTOMER_TAB_STORAGE_KEY,
+  DASHBOARD_ROUTE,
+  HistoryWindow,
+  buildCustomerPath,
+  createCustomerRouter,
+  hasParent,
+  makeRoute,
+  parseCustomerLocation,
+  CustomerRoute,
+} from './utils/customerNavigation';
 import { CallOverlay } from './components/support/CallOverlay';
 import { AuthUser } from './types/auth';
-import { CheckCircle2, Menu, X, Sun, Moon, LogOut } from 'lucide-react';
-import { supabase } from '../src/lib/supbase';
-import PrivyAuthBridge from './components/PrivyAuthBridge';
+import { BackendOnboardingState } from './types/onboarding';
+import { CheckCircle2, Menu, X, LogOut } from 'lucide-react';
+import { isSupabaseAuthRedirect, supabase } from './lib/supbase';
+import PrivyAuthBridge, { PrivyBridgeState } from './components/PrivyAuthBridge';
+import { useAccountReadiness } from './hooks/useAccountReadiness';
+import { useNotifications } from './hooks/useNotifications';
+import { CardsService, CardCapabilities } from './services/cardsService';
+import { classifySessionResponse } from './utils/sessionRestore';
+import { ReadinessService } from './services/readinessService';
+
+const READINESS_DONE_PREFIX = 'whalesVault:readiness-complete:';
+
+// The URL is the source of truth for the current page (no guessing from storage). '/' and unknown paths mean "no page
+// chosen yet": the dashboard is shown and the URL is normalised once the session is confirmed.
+function readInitialRouteState(): CustomerRoute {
+  if (typeof window === 'undefined') return DASHBOARD_ROUTE;
+  return parseCustomerLocation(window.location.pathname, window.location.search) ?? DASHBOARD_ROUTE;
+}
+
+function isReadinessMarkedComplete(userId: string): boolean {
+  if (!userId) return false;
+  try {
+    return window.sessionStorage.getItem(`${READINESS_DONE_PREFIX}${userId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markReadinessComplete(userId: string): void {
+  if (!userId) return;
+  try {
+    window.sessionStorage.setItem(`${READINESS_DONE_PREFIX}${userId}`, '1');
+  } catch {
+    // Ignore disabled storage.
+  }
+}
+
+function clearReadinessMarker(userId: string): void {
+  if (!userId) return;
+  try {
+    window.sessionStorage.removeItem(`${READINESS_DONE_PREFIX}${userId}`);
+  } catch {
+    // Ignore disabled storage.
+  }
+}
+
+type PostAuthStage = 'idle' | 'resolving' | 'welcome' | 'readiness' | 'dashboard';
 
 export default function App() {
-  // Customer navigation
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
-  const [isDesignMode, setIsDesignMode] = useState<boolean>(false);
+  // Customer navigation + History API state (Back, Forward, reload). One URL per page; see utils/customerNavigation.ts
+  const initialRoute = useRef(readInitialRouteState()).current;
+  const router = useRef(
+    createCustomerRouter(
+      (typeof window !== 'undefined' ? window : { location: { pathname: '/', search: '' }, history: {} }) as unknown as HistoryWindow
+    )
+  ).current;
+  // A protected link opened while signed out: remember the (validated, internal) destination so sign-in lands there.
+  const intendedRouteRef = useRef<CustomerRoute | null>(
+    typeof window !== 'undefined' ? parseCustomerLocation(window.location.pathname, window.location.search) : null
+  );
+  const [activeTab, setActiveTabState] = useState<NavTab>(initialRoute.tab);
+  const [activeMessageThreadId, setActiveMessageThreadId] = useState<string | null>(initialRoute.threadId);
+  const [activeAccountId, setActiveAccountId] = useState<string | null>(initialRoute.accountId);
+  const [analyticsRange, setAnalyticsRange] = useState<string | null>(initialRoute.range);
   const [maskBalance, setMaskBalance] = useState<boolean>(false);
-  const [currency, setCurrency] = useState<CurrencyCode>('USD');
+  const [currency] = useState<CurrencyCode>('USD');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('aureus_theme');
-      if (saved === 'light' || saved === 'dark') return saved;
-    }
-    return 'dark';
-  });
+  const theme = 'dark' as const;
+
+  const applyRoute = useCallback((route: CustomerRoute) => {
+    setActiveTabState(route.tab);
+    setActiveMessageThreadId(route.threadId);
+    setActiveAccountId(route.accountId);
+    setAnalyticsRange(route.range);
+  }, []);
+
+  /** Normal navigation PUSHES one history entry; pass historyMode:'replace' for corrections that must not add one. */
+  const setActiveTab = useCallback(
+    (
+      nextTab: NavTab,
+      options?: { threadId?: string | null; accountId?: string | null; range?: string | null; historyMode?: 'push' | 'replace' }
+    ) => {
+      const route = makeRoute(nextTab, {
+        threadId: options?.threadId ?? null,
+        accountId: options?.accountId ?? null,
+        range: options?.range ?? null,
+      });
+      applyRoute(route);
+      router.navigate(route, options?.historyMode ?? 'push');
+    },
+    [applyRoute, router]
+  );
+
+  const navigateToMessageThread = useCallback(
+    (threadId: string | null) => setActiveTab('messages', { threadId }),
+    [setActiveTab]
+  );
+  const navigateToAccount = useCallback(
+    (accountId: string | null) => setActiveTab('accounts', { accountId }),
+    [setActiveTab]
+  );
+  const changeAnalyticsRange = useCallback(
+    // A filter change is a refinement of the same page: replace, so Back leaves the page instead of stepping through filters.
+    (range: string) => setActiveTab('analytics', { range, historyMode: 'replace' }),
+    [setActiveTab]
+  );
+
+  /** In-app Back: identical to the browser Back when an in-app entry exists, otherwise the parent page. */
+  const goBack = useCallback(() => {
+    const parent = router.back();
+    if (parent) applyRoute(parent);
+  }, [applyRoute, router]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = router.current();
+      if (next) applyRoute(next);
+      else applyRoute(DASHBOARD_ROUTE); // '/' or an unknown path: no page chosen
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [applyRoute, router]);
 
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'light') {
-      root.classList.remove('dark');
-      root.classList.add('light');
-    } else {
-      root.classList.remove('light');
-      root.classList.add('dark');
+    root.classList.remove('light');
+    root.classList.add('dark');
+    try {
+      localStorage.removeItem('aureus_theme');
+    } catch {
+      // Ignore storage errors.
     }
-    localStorage.setItem('aureus_theme', theme);
-  }, [theme]);
+  }, []);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const showToast = (msg: string) => {
@@ -93,22 +212,123 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    showToast(`Switched to ${next === 'light' ? 'Executive Slate Light' : 'Obsidian Dark'} theme`);
-  };
-
   const [supportUnreadCount, setSupportUnreadCount] = useState<number>(0);
   const [staffList, setStaffList] = useState<SupportAgent[]>([]);
   const [supportConversations, setSupportConversations] = useState<SupportConversation[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>(INITIAL_TICKETS);
 
-  // Existing Supabase authentication and session-restoration flow is preserved.
+  const [directConversations, setDirectConversations] = useState<DirectConversation[]>([]);
+  const [directInboxLoading, setDirectInboxLoading] = useState<boolean>(false);
+  const [directInboxError, setDirectInboxError] = useState<string | null>(null);
+  const [directInboxUnavailable, setDirectInboxUnavailable] = useState<boolean>(false);
+  const messagesUnreadCount = directConversations.reduce((sum, c) => sum + c.unreadCount, 0);
+
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authAttempt, setAuthAttempt] = useState(0);
+  const [showAuthStatus, setShowAuthStatus] = useState(false);
+  const googleRedirectHandled = useRef(false);
+  const wasGoogleRedirectRef = useRef(false);
+  const sessionRestore = useRef<ReturnType<typeof AuthService.restoreCustomerSession> | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+
+  const [postAuthStage, setPostAuthStage] = useState<PostAuthStage>('idle');
+  const [onboardingState, setOnboardingState] = useState<BackendOnboardingState | null>(null);
+  const [sessionConfirmedInitially, setSessionConfirmedInitially] = useState<boolean>(false);
+  const [privyState, setPrivyState] = useState<PrivyBridgeState | null>(null);
+  const [privyRetryTrigger, setPrivyRetryTrigger] = useState<number>(0);
+  const [pinReminderVisible, setPinReminderVisible] = useState<boolean>(false);
+  const [pinReminderBusy, setPinReminderBusy] = useState<boolean>(false);
+  const postAuthAttemptRef = useRef<number>(0);
+  const pinStatusCheckedUserRef = useRef<string | null>(null);
+
+  const handleTriggerPrivyRetry = useCallback(() => {
+    setPrivyRetryTrigger((n) => n + 1);
+  }, []);
+
+  const readiness = useAccountReadiness({
+    customerId: currentUser?.id ?? null,
+    sessionConfirmedInitially,
+    isReadinessVisible: postAuthStage === 'readiness',
+    privyState,
+    onTriggerPrivyRetry: handleTriggerPrivyRetry,
+  });
+
+  // Real, backend-persisted notifications (bell list + unread count + Clear). No demo or locally derived entries.
+  const notificationsApi = useNotifications(currentUser?.id ?? null, postAuthStage === 'dashboard');
+
+  const beginPostAuthFlow = useCallback(
+    async (
+      user: AuthUser,
+      origin: 'signup' | 'login' | 'google' | 'session_restore'
+    ) => {
+      const attemptId = ++postAuthAttemptRef.current;
+      if (origin !== 'session_restore') {
+        clearReadinessMarker(user.id);
+        // Land on the page the customer asked for (or the dashboard) by REPLACING the sign-in entry, so Back never
+        // returns to a temporary sign-in/callback state while the session is valid.
+        const target = intendedRouteRef.current ?? DASHBOARD_ROUTE;
+        intendedRouteRef.current = null;
+        applyRoute(target);
+        router.navigate(target, 'replace');
+      }
+
+      setCurrentUser(user);
+      // Only a flow that just completed GET /api/auth/me (session restore, Google redirect sync) may start at 25%.
+      // Email signup/OTP and password sign-in return a user object but have NOT been confirmed by /me yet,
+      // so the readiness hook must call /me itself before Privy is allowed to request a wallet token.
+      setSessionConfirmedInitially(origin === 'session_restore' || origin === 'google');
+      setPrivyState(null);
+      setPrivyRetryTrigger(0);
+      setPinReminderVisible(false);
+      pinStatusCheckedUserRef.current = null;
+      setPostAuthStage('resolving');
+
+      const obRes = await OnboardingService.getOnboardingState(user, origin);
+      if (postAuthAttemptRef.current !== attemptId) return;
+
+      if (!obRes.success) {
+        // Never guess whether a customer is new or returning. Offer a retry instead.
+        setCurrentUser(null);
+        setPostAuthStage('idle');
+        setAuthError(obRes.error || 'Unable to check your account setup. Please retry.');
+        return;
+      }
+
+      setOnboardingState(obRes.data);
+      if (!obRes.data.completed) {
+        setPostAuthStage('welcome');
+        return;
+      }
+
+      if (origin === 'session_restore' && isReadinessMarkedComplete(user.id)) {
+        // A browser marker alone is not proof: confirm against the real auth, wallet and account state first.
+        const server = await ReadinessService.get();
+        if (attemptId !== postAuthAttemptRef.current) return;
+        if (server?.complete) {
+          setPostAuthStage('dashboard');
+          return;
+        }
+        if (server) clearReadinessMarker(user.id); // state regressed (e.g. account no longer ACTIVE): rebuild from the real milestone
+        else {
+          // Backend unreachable: do not guess. Show the existing retry screen instead of opening the dashboard blind.
+          throw new Error('Unable to confirm your account status. Please retry.');
+        }
+      }
+
+      setPostAuthStage('readiness');
+    },
+    []
+  );
+
+  const handleOpenDashboard = useCallback(() => {
+    if (currentUser?.id) {
+      markReadinessComplete(currentUser.id);
+    }
+    setPostAuthStage('dashboard');
+  }, [currentUser?.id]);
+
   // Backend-backed customer inbox. Never substitute simulated conversations.
   // The list endpoint only returns each conversation's last message, so refreshes MERGE into
   // existing state (keeping loaded history) instead of replacing it. There is no global
@@ -121,7 +341,7 @@ export default function App() {
   const supportConversationsRef = useRef<SupportConversation[]>([]);
   supportConversationsRef.current = supportConversations;
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
     const userId = currentUser.id;
     let cancelled = false;
     const refresh = async () => {
@@ -171,41 +391,163 @@ export default function App() {
       clearInterval(timer);
       refreshSupportRef.current = null;
     };
-  }, [currentUser?.id, staffList.length]);
+  }, [currentUser?.id, postAuthStage, staffList.length]);
+
+  const refreshDirectInboxRef = useRef<null | (() => Promise<void>)>(null);
+  const directConversationsRef = useRef<DirectConversation[]>([]);
+  directConversationsRef.current = directConversations;
+
+  const refreshDirectInbox = useCallback(async () => {
+    if (!currentUser?.id) return;
+    const userId = currentUser.id;
+    setDirectInboxLoading(true);
+    const res = await MessagesService.getConversations(userId);
+    setDirectInboxLoading(false);
+
+    if (!res.success || !res.data) {
+      setDirectInboxUnavailable(Boolean(res.unavailable));
+      setDirectInboxError(res.error || 'Unable to load direct messages.');
+      return;
+    }
+
+    setDirectInboxUnavailable(false);
+    setDirectInboxError(null);
+    const fetched = res.data;
+    setDirectConversations((prev) => {
+      const known = new Map(prev.map((c) => [c.id, c]));
+      const merged = fetched.map((next) => {
+        const old = known.get(next.id);
+        if (!old) return next;
+        return {
+          ...old,
+          ...next,
+          messages: mergeDirectMessages(old.messages, next.messages),
+          hasMoreHistory: old.historyLoaded ? old.hasMoreHistory : next.hasMoreHistory,
+          nextCursor: old.historyLoaded ? old.nextCursor : next.nextCursor,
+          historyLoaded: old.historyLoaded,
+          unreadCount: next.unreadCount,
+        };
+      });
+      const fetchedIds = new Set(fetched.map((c) => c.id));
+      const localOnly = prev.filter((c) => !fetchedIds.has(c.id) && c.id);
+      return [...merged, ...localOnly];
+    });
+  }, [currentUser?.id]);
+
+  refreshDirectInboxRef.current = refreshDirectInbox;
+
+  useEffect(() => {
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
+    void refreshDirectInbox();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshDirectInboxRef.current?.();
+      }
+    }, 30000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [currentUser?.id, postAuthStage, refreshDirectInbox]);
+
+  // Keep unread counts consistent when another tab reads a thread or tab regains focus
+  useEffect(() => {
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
+    const unsubCrossTab = subscribeCrossTabSync((ev) => {
+      if (ev.type === 'thread:read' && ev.conversationId) {
+        setDirectConversations((prev) =>
+          prev.map((c) => (c.id === ev.conversationId ? { ...c, unreadCount: 0 } : c))
+        );
+        void notificationsApi.refresh();
+        void refreshDirectInboxRef.current?.();
+      } else if (ev.type === 'conversation:updated') {
+        if (ev.conversationId) {
+          setSupportConversations((prev) =>
+            prev.map((c) => (c.id === ev.conversationId ? { ...c, unreadCount: 0 } : c))
+          );
+          void notificationsApi.refresh();
+        }
+        void refreshSupportRef.current?.();
+        void refreshDirectInboxRef.current?.();
+      }
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshDirectInboxRef.current?.();
+        void refreshSupportRef.current?.();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      unsubCrossTab();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [currentUser?.id, postAuthStage]);
+
+  // Keep Support badge synced directly from authoritative supportConversations
+  useEffect(() => {
+    const total = supportConversations.reduce((sum, c) => sum + c.unreadCount, 0);
+    setSupportUnreadCount(total);
+  }, [supportConversations]);
 
   // Private realtime inbox: assignment, closure, new messages and incoming calls reach the customer
   // wherever they are in the app, without a manual refresh.
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
     customerCallManager.setSelf(currentUser.id);
+    messagesCallManager.setSelf(currentUser.id);
     const inbox = createInboxRealtime({
       userId: currentUser.id,
       tokenUrl: buildApiUrl('/ably/token'),
       portal: 'customer',
       onEvent: (name, data) => {
         if (name.startsWith('call:')) {
-          customerCallManager.handleInboxEvent(name, data);
+          const convId = String(data?.conversationId || '');
+          const callId = String(data?.callId || '');
+          const isDirectCall =
+            data?.scope === 'messages' ||
+            directConversationsRef.current.some((c) => c.id === convId) ||
+            (callId && messagesCallManager.getState().callId === callId);
+          if (isDirectCall) {
+            messagesCallManager.handleInboxEvent(name, data);
+          } else {
+            customerCallManager.handleInboxEvent(name, data);
+          }
+          return;
+        }
+        // notification:changed (another tab/device read or cleared, or a new event was recorded)
+        if (name === 'notification:changed') {
+          void notificationsApi.refresh();
           return;
         }
         // conversation:assigned | updated | closed | message
+        void notificationsApi.refresh();
         void refreshSupportRef.current?.();
+        void refreshDirectInboxRef.current?.();
       },
-      onResync: () => void refreshSupportRef.current?.(),
+      onResync: () => {
+        void refreshSupportRef.current?.();
+        void refreshDirectInboxRef.current?.();
+      },
     });
     inbox.start();
     return () => inbox.stop();
-  }, [currentUser?.id]);
+  }, [currentUser?.id, postAuthStage]);
 
   useEffect(() => {
     setCustomerPeerNameResolver(
       (conversationId) =>
         supportConversationsRef.current.find((c) => c.id === conversationId)?.agent.name || 'Your specialist'
     );
+    setMessagesCallPeerNameResolver(
+      (conversationId) =>
+        directConversationsRef.current.find((c) => c.id === conversationId)?.peer.displayName || 'WhalesVault Member'
+    );
   }, []);
 
   // Staff availability/capacity changes have no push channel: refresh the directory periodically.
   useEffect(() => {
-    if (!currentUser?.id) return;
+    if (!currentUser?.id || postAuthStage !== 'dashboard') return;
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void getSupportStaffDirectory().then((res) => {
@@ -213,109 +555,170 @@ export default function App() {
       });
     }, 30000);
     return () => clearInterval(timer);
-  }, [currentUser?.id]);
+  }, [currentUser?.id, postAuthStage]);
 
   const [showProfileModal, setShowProfileModal] = useState<boolean>(false);
+  const [profileFocus, setProfileFocus] = useState<'photo' | undefined>(undefined);
 
   useEffect(() => {
     let active = true;
-    async function restoreSession() {
-      if (!supabase) return;
-      try {
+    const statusTimer = window.setTimeout(() => setShowAuthStatus(true), 300);
+
+    async function loadCustomerSession() {
+      if (isSupabaseAuthRedirect && !googleRedirectHandled.current && supabase) {
+        wasGoogleRedirectRef.current = true;
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
-        if (!data.session) return;
 
-        const { data: verified, error: verifyError } = await supabase.auth.getUser();
-        if (verifyError || !verified.user) throw new Error('Unable to verify your session.');
-        if (!verified.user.email_confirmed_at) throw new Error('Please verify your email before continuing.');
-
-        // Google sessions synchronize via the Google endpoint; password sessions via /api/auth/me.
-        const isGoogle =
-  verified.user.app_metadata?.provider === 'google' ||
-  verified.user.identities?.some(
-    identity => identity.provider === 'google'
-  ) === true;
-        const token = data.session.access_token;
-        let user: AuthUser;
-
-        if (isGoogle) {
-        const response = await AuthService.syncGoogleUser(
-          data.session.access_token,
-          data.session.refresh_token
-        );;
+        const session = data.session;
+        if (session) {
+          const response = await AuthService.syncGoogleUser(
+            session.access_token,
+            session.refresh_token
+          );
           if (!response.success || !response.data) {
-            throw new Error(
-              typeof response.error === 'string'
-                ? response.error
-                : response.error?.message || 'Unable to synchronize your account.'
-            );
+            throw new Error('Unable to complete Google sign-in. Please retry.');
           }
-          user = response.data;
-        } else {
-    const customer = await AuthService.getCurrentUser();
-
-    if (!customer) {
-      throw new Error('Unable to restore your account profile.');
-    }
-
-    user = customer;
-  }
-        if (!active) return;
-// Retrieve the authenticated customer using the HttpOnly cookie.
-const customer = await AuthService.getCurrentUser();
-
-        if (!customer) {
-            throw new Error('Unable to restore customer session.');
-          }
-
-          if (!active) return;
-
-          setCurrentUser(customer);
-          setActiveTab('dashboard');
-          setIsDesignMode(false);
-
-          if (window.location.pathname === '/auth/callback') {
-            window.history.replaceState({}, '', '/');
-}
-        setIsDesignMode(false);
+        }
+        googleRedirectHandled.current = true;
         if (window.location.pathname === '/auth/callback') {
           window.history.replaceState({}, '', '/');
         }
+      }
+
+      return AuthService.restoreCustomerSession();
+    }
+
+    async function restoreSession() {
+      try {
+        const response = await (sessionRestore.current ??= loadCustomerSession());
+        if (!active) return;
+
+        const verdict = classifySessionResponse(response);
+        if (verdict === 'signed_out') return; // confirmed missing/expired: the sign-in screen shows at the same URL
+        if (verdict === 'retry') throw new Error('Unable to check your session. Please retry.');
+
+        const origin = wasGoogleRedirectRef.current ? 'google' : 'session_restore';
+        wasGoogleRedirectRef.current = false;
+        await beginPostAuthFlow(response.data, origin);
       } catch (err) {
-        console.error('Authentication error:', err);
         if (active) {
-          // localStorage.removeItem('whales_token');
-          setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+          setAuthError(err instanceof Error ? err.message : 'Unable to check your session.');
         }
       } finally {
-        if (active) setAuthLoading(false);
+        window.clearTimeout(statusTimer);
+        if (active) {
+          sessionRestore.current = null;
+          setAuthLoading(false);
+        }
       }
     }
+
     void restoreSession();
-    return () => { active = false; };
-  }, []);
+    return () => {
+      active = false;
+      window.clearTimeout(statusTimer);
+    };
+  }, [authAttempt, beginPostAuthFlow]);
+
+  // Once the session is confirmed and the dashboard is open, make the URL canonical IN PLACE (replace, never push):
+  // '/', '/auth/callback' and legacy ?tab= links become the real page URL, so Back can never return to a
+  // temporary sign-in/callback entry.
+  useEffect(() => {
+    if (!currentUser || postAuthStage !== 'dashboard') return;
+    router.normalize(makeRoute(activeTab, { threadId: activeMessageThreadId, accountId: activeAccountId, range: analyticsRange }));
+  }, [currentUser?.id, postAuthStage, router]);
 
   const [accounts, setAccounts] = useState<BankAccount[]>(INITIAL_ACCOUNTS);
   const [transactions, setTransactions] = useState<Transaction[]>(INITIAL_TRANSACTIONS);
   const [beneficiaries, setBeneficiaries] = useState<Beneficiary[]>(INITIAL_BENEFICIARIES);
-  const [cards, setCards] = useState<PaymentCard[]>(INITIAL_CARDS);
+  const [cards, setCards] = useState<PaymentCard[]>([]);
+  const [cardCapabilities, setCardCapabilities] = useState<CardCapabilities | null>(null);
+  const [cardsLoading, setCardsLoading] = useState<boolean>(false);
+  const [cardsError, setCardsError] = useState<string | null>(null);
+
+  const loadCards = useCallback(async () => {
+    setCardsLoading(true);
+    const res = await CardsService.list();
+    setCardsLoading(false);
+    if (res.success && res.data) {
+      setCards(res.data.cards);
+      setCardCapabilities(res.data.capabilities);
+      setCardsError(null);
+    } else {
+      setCardsError(res.error || 'Unable to load your cards.');
+    }
+  }, []);
+
+  // Cards come only from GET /api/cards for the signed-in customer (never demo data).
+  useEffect(() => {
+    if (!currentUser?.id || postAuthStage !== 'dashboard') {
+      setCards([]);
+      setCardCapabilities(null);
+      return;
+    }
+    void loadCards();
+  }, [currentUser?.id, postAuthStage, loadCards]);
   const [bills, setBills] = useState<BillPayment[]>(INITIAL_BILLS);
-  const [goals, setGoals] = useState<SavingsGoal[]>(INITIAL_SAVINGS_GOALS);
-  const [budgets] = useState(INITIAL_BUDGETS);
-  const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
-  const [statements] = useState(INITIAL_STATEMENTS);
   const [sessions, setSessions] = useState(INITIAL_SESSIONS);
 
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const [showNewVaultModal, setShowNewVaultModal] = useState(false);
 
+  // One-time transaction PIN reminder. The backend decides (POST /api/security/transaction-pin/reminder/claim):
+  // it answers show:true exactly once per customer, only when no PIN exists and welcome is finished, so a refresh,
+  // a second tab or another device never shows it again. Nothing about the reminder is stored in the browser.
+  useEffect(() => {
+    if (postAuthStage !== 'dashboard' || !currentUser?.id) return;
+    const userId = currentUser.id;
+    if (pinStatusCheckedUserRef.current === userId) return;
+    pinStatusCheckedUserRef.current = userId;
+
+    void OnboardingService.claimPinReminder().then((res) => {
+      // Ignore the answer if the customer signed out meanwhile (the ref is reset on sign-out).
+      if (pinStatusCheckedUserRef.current !== userId) return;
+      if (res.success && res.show) setPinReminderVisible(true);
+    });
+  }, [postAuthStage, currentUser?.id]);
+
+  const dismissPinReminderBanner = useCallback(
+    (navigateToSecurity: boolean) => {
+      // "Later" only hides the banner; PIN setup stays available under Security.
+      setPinReminderVisible(false);
+      if (navigateToSecurity) setActiveTab('security');
+    },
+    []
+  );
+
   // Retains existing sign-out approach, including Supabase signOut and AuthService.logout.
   const handleLogout = () => {
+    const signingOutUserId = currentUser?.id;
+    postAuthAttemptRef.current += 1;
     void supabase?.auth.signOut();
     void AuthService.logout();
     localStorage.removeItem('whales_token');
+    localStorage.removeItem('aureus_token');
+    if (signingOutUserId) {
+      clearReadinessMarker(signingOutUserId);
+    }
+    try {
+      window.sessionStorage.removeItem(CUSTOMER_TAB_STORAGE_KEY);
+    } catch {
+      // Session storage may be disabled.
+    }
+    setAuthError(null);
+    intendedRouteRef.current = null;
+    applyRoute(DASHBOARD_ROUTE);
+    router.reset(); // '/' replaces the protected URL: Back/Forward can never show customer data after sign-out
     setCurrentUser(null);
+    setPostAuthStage('idle');
+    setOnboardingState(null);
+    setSessionConfirmedInitially(false);
+    setPrivyState(null);
+    setPrivyRetryTrigger(0);
+    setPinReminderVisible(false);
+    setPinReminderBusy(false);
+    pinStatusCheckedUserRef.current = null;
     setAuthMode('login');
     setMobileMenuOpen(false);
     showToast('Session locked. Signed out successfully.');
@@ -333,9 +736,7 @@ const customer = await AuthService.getCurrentUser();
           if (bankRes.data.accounts) setAccounts(bankRes.data.accounts);
           if (bankRes.data.transactions) setTransactions(bankRes.data.transactions);
           if (bankRes.data.beneficiaries) setBeneficiaries(bankRes.data.beneficiaries);
-          if (bankRes.data.cards) setCards(bankRes.data.cards);
           if (bankRes.data.bills) setBills(bankRes.data.bills);
-          if (bankRes.data.goals) setGoals(bankRes.data.goals);
           if (bankRes.data.sessions) setSessions(bankRes.data.sessions);
         }
 
@@ -351,8 +752,8 @@ const customer = await AuthService.getCurrentUser();
       }
     };
 
-    // Only subscribe and load customer data when signed in.
-    if (!currentUser) return;
+    // Only subscribe and load customer data when signed in and past onboarding readiness.
+    if (!currentUser || postAuthStage !== 'dashboard') return;
     void fetchServerData();
 
     const unsubscribe = realtimeClient.subscribe((eventType, payload) => {
@@ -390,10 +791,6 @@ const customer = await AuthService.getCurrentUser();
         setBills((prev) => prev.map((b) => (b.id === payload.id ? { ...b, ...payload } : b)));
       } else if (eventType === 'bill:created') {
         setBills((prev) => [...prev, payload]);
-      } else if (eventType === 'goal:updated') {
-        setGoals((prev) => prev.map((g) => (g.id === payload.id ? { ...g, ...payload } : g)));
-      } else if (eventType === 'goal:created') {
-        setGoals((prev) => [...prev, payload]);
       } else if (eventType === 'session:revoked') {
         setSessions((prev) => prev.filter((s) => s.id !== payload.id));
       } else if (eventType === 'beneficiary:created') {
@@ -404,7 +801,7 @@ const customer = await AuthService.getCurrentUser();
     });
 
     return () => { unsubscribe(); };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, postAuthStage]);
 
   const handleExecuteTransfer = async (transfer: {
     sourceAccountId: string;
@@ -458,63 +855,14 @@ const customer = await AuthService.getCurrentUser();
     }
   };
 
-  const handleUpdateCard = async (updatedCard: PaymentCard) => {
-    try {
-      const res = await BankingService.updateCard(updatedCard.id, updatedCard);
-      if (!res.success) {
-        showToast('Unable to update card.');
-        return;
-      }
-      setCards((prev) => prev.map((c) => (c.id === updatedCard.id ? updatedCard : c)));
-      showToast(updatedCard.isFrozen ? `${updatedCard.tier} card is now temporarily frozen.` : `${updatedCard.tier} card settings updated.`);
-    } catch (err) {
-      console.error('Update card failed:', err);
-      showToast('Unable to update card.');
-    }
+  // Card changes are applied only after the backend confirms them. Today every card action needs a card-issuing
+  // provider that is not connected, so the controls are disabled and these handlers only explain why.
+  const handleUpdateCard = async (_updatedCard: PaymentCard) => {
+    showToast('Card controls are unavailable until a card-issuing provider is connected.');
   };
 
-  const handleIssueNewCard = async (newCard: PaymentCard) => {
-    try {
-      const res = await BankingService.issueCard(newCard);
-      if (res.success && res.data) {
-        setCards((prev) => [...prev.filter((c) => c.id !== res.data!.id), res.data!]);
-        showToast(`New virtual card issued for ${res.data.nameOnCard}.`);
-      } else {
-        showToast('Unable to issue card.');
-      }
-    } catch (err) {
-      console.error('Issue card failed:', err);
-      showToast('Unable to issue card.');
-    }
-  };
-
-  const handleDepositToGoal = async (goalId: string, amount: number) => {
-    try {
-      const res = await BankingService.depositToGoal(goalId, amount);
-      if (res.success) {
-        showToast(`$${amount.toLocaleString()} swept into goal reserve.`);
-      } else {
-        showToast('Goal deposit could not be confirmed.');
-      }
-    } catch (err) {
-      console.error('Goal deposit failed:', err);
-      showToast('Goal deposit failed.');
-    }
-  };
-
-  const handleCreateGoal = async (goal: SavingsGoal) => {
-    try {
-      const res = await BankingService.createGoal(goal);
-      if (res.success && res.data) {
-        setGoals((prev) => [...prev.filter((g) => g.id !== res.data!.id), res.data!]);
-        showToast(`Goal vault established: ${res.data.title}`);
-      } else {
-        showToast('Unable to create goal vault.');
-      }
-    } catch (err) {
-      console.error('Create goal failed:', err);
-      showToast('Unable to create goal vault.');
-    }
+  const handleIssueNewCard = async (_newCard: PaymentCard) => {
+    showToast('Issuing cards is unavailable until a card-issuing provider is connected.');
   };
 
   const handlePayBill = async (billId: string) => {
@@ -636,17 +984,38 @@ const customer = await AuthService.getCurrentUser();
         <PrivyAuthBridge
           key={currentUser.id}
           customerId={currentUser.id}
-          authReady={true}
+          authReady={readiness.sessionConfirmed || sessionConfirmedInitially}
+          retryTrigger={privyRetryTrigger}
+          onStateChange={setPrivyState}
         />
       )}
       {content}
     </>
   );
 
-  if (authLoading) {
-    return withPrivy(
-      <div className="min-h-screen flex items-center justify-center bg-neutral-950 text-neutral-100">
-        <p className="text-neutral-400">Checking authentication session...</p>
+  if (authLoading || authError) {
+    return (
+      <div
+        className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center bg-neutral-950 text-neutral-300"
+        aria-busy={authLoading}
+      >
+        {authLoading
+          ? showAuthStatus && <p role="status">Checking your session…</p>
+          : <>
+              <p role="alert">{authError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError(null);
+                  setAuthLoading(true);
+                  setShowAuthStatus(false);
+                  setAuthAttempt((attempt) => attempt + 1);
+                }}
+                className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-neutral-950"
+              >
+                Retry
+              </button>
+            </>}
       </div>
     );
   }
@@ -656,15 +1025,11 @@ const customer = await AuthService.getCurrentUser();
       return withPrivy(
         <SignUpView
           onSuccess={(user) => {
-            setCurrentUser(user);
             setAccounts(INITIAL_ACCOUNTS);
-            setActiveTab('dashboard');
-            setIsDesignMode(false);
-            showToast(`Welcome to Aureus Wealth, ${user.firstName}. Sovereign Vault Cleared.`);
+            void beginPostAuthFlow(user, 'signup');
           }}
           onNavigateToLogin={() => setAuthMode('login')}
           theme={theme}
-          toggleTheme={toggleTheme}
         />
       );
     }
@@ -672,48 +1037,89 @@ const customer = await AuthService.getCurrentUser();
     return withPrivy(
       <LoginView
         onSuccess={(user) => {
-          setCurrentUser(user);
           setAccounts(INITIAL_ACCOUNTS);
-          setActiveTab('dashboard');
-          setIsDesignMode(false);
-          showToast(`Welcome back, ${user.name}`);
+          void beginPostAuthFlow(user, 'login');
         }}
         onNavigateToSignUp={() => setAuthMode('signup')}
         theme={theme}
-        toggleTheme={toggleTheme}
       />
     );
   }
 
-  const isSupportWorkspace = activeTab === 'support' && !isDesignMode;
+  if (postAuthStage === 'resolving') {
+    return withPrivy(
+      <div
+        className="min-h-screen flex flex-col items-center justify-center gap-3 px-6 text-center bg-neutral-950 text-neutral-300"
+        aria-busy={true}
+      >
+        <p role="status" className="text-sm">
+          Checking your sign-in…
+        </p>
+      </div>
+    );
+  }
+
+  if (postAuthStage === 'welcome') {
+    return withPrivy(
+      <WelcomeOnboardingView
+        user={currentUser}
+        initialOnboardingState={
+          onboardingState ?? {
+            completed: false,
+            isNewCustomer: true,
+            currentStep: 'WELCOME',
+            pinReminderDismissed: false,
+            pendingBackendIntegration: false,
+          }
+        }
+        theme={theme}
+        onUserUpdated={(updates) => {
+          setCurrentUser((prev) => (prev ? { ...prev, ...updates } : prev));
+        }}
+        onComplete={() => {
+          setPostAuthStage('readiness');
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  if (postAuthStage === 'readiness') {
+    return withPrivy(
+      <AccountReadinessView
+        readiness={readiness}
+        theme={theme}
+        onOpenDashboard={handleOpenDashboard}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  const isSupportWorkspace = activeTab === 'support';
+  const isMessagesWorkspace = activeTab === 'messages';
+  const isFullHeightWorkspace = isSupportWorkspace || isMessagesWorkspace;
 
   return withPrivy(
-    <div className={`h-dvh flex flex-col overflow-hidden ${theme === 'light' ? 'bg-slate-50 text-slate-900' : 'bg-neutral-950 text-neutral-100'} font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-300 transition-colors duration-200`}>
-      {/* Customer Support gets the full viewport height without the header. */}
+    <div className="h-dvh flex flex-col overflow-hidden bg-neutral-950 text-neutral-100 font-sans antialiased selection:bg-emerald-500/20 selection:text-emerald-300">
+      {/* Customer Support gets the full viewport height without the header; Messages keeps header for Notification Bell access. */}
       {!isSupportWorkspace && (
         <Header
           maskBalance={maskBalance}
           setMaskBalance={setMaskBalance}
-          isDesignMode={isDesignMode}
-          setIsDesignMode={setIsDesignMode}
-          currency={currency}
-          setCurrency={setCurrency}
-          notifications={notifications}
-          setNotifications={setNotifications}
-          onOpenTransfer={() => {
-            setActiveTab('transfers');
-            if (isDesignMode) setIsDesignMode(false);
-          }}
-          theme={theme}
-          toggleTheme={toggleTheme}
-          onNavigateSupport={() => {
-            setActiveTab('support');
-            if (isDesignMode) setIsDesignMode(false);
-          }}
+          notifications={notificationsApi.notifications}
+          unreadCount={notificationsApi.unreadCount}
+          onMarkNotificationRead={(id) => void notificationsApi.markRead(id)}
+          onMarkNotificationUnread={(id) => void notificationsApi.markUnread(id)}
+          onClearNotifications={() => void notificationsApi.clearAll()}
+          onOpenTransfer={() => setActiveTab('transfers')}
+          onNavigateSupport={() => setActiveTab('support')}
           supportUnreadCount={supportUnreadCount}
           user={currentUser}
           onLogout={handleLogout}
-          onOpenProfile={() => setShowProfileModal(true)}
+          onOpenProfile={(focus) => {
+            setProfileFocus(focus);
+            setShowProfileModal(true);
+          }}
         />
       )}
 
@@ -727,49 +1133,56 @@ const customer = await AuthService.getCurrentUser();
       <div className="flex-1 flex w-full min-h-0 overflow-hidden">
         <Sidebar
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          isDesignMode={isDesignMode}
-          setIsDesignMode={setIsDesignMode}
-          onOpenAdvisorModal={() => {
-            setActiveTab('support');
-            if (isDesignMode) setIsDesignMode(false);
-          }}
+          setActiveTab={(tab) => setActiveTab(tab)}
           supportUnreadCount={supportUnreadCount}
+          messagesUnreadCount={messagesUnreadCount}
           onLogout={handleLogout}
           theme={theme}
         />
 
         <main
           className={`flex-1 min-w-0 min-h-0 h-full max-w-full ${
-            isSupportWorkspace
+            isFullHeightWorkspace
               ? 'p-1.5 sm:p-3 overflow-hidden flex flex-col'
               : 'p-4 md:p-8 overflow-y-auto'
           }`}
         >
-          <div className={`md:hidden ${isSupportWorkspace ? 'mb-1.5 pb-1.5' : 'mb-2.5 pb-2'} flex items-center justify-between border-b shrink-0 ${theme === 'light' ? 'border-slate-200' : 'border-neutral-800'}`}>
+          {currentUser && hasParent({ tab: activeTab, accountId: activeAccountId, threadId: activeMessageThreadId, range: analyticsRange }) &&
+            (activeAccountId || (!router.canGoBack() && !isMessagesWorkspace)) && (
+              <button
+                type="button"
+                onClick={goBack}
+                aria-label="Back"
+                className="mb-3 inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-neutral-200"
+              >
+                <span aria-hidden="true">←</span> Back
+              </button>
+            )}
+          <div className={`md:hidden ${isFullHeightWorkspace ? 'mb-1.5 pb-1.5' : 'mb-2.5 pb-2'} flex items-center justify-between border-b shrink-0 border-neutral-800`}>
             <div className="flex items-center gap-2">
-              <span className={`text-xs font-semibold capitalize ${theme === 'light' ? 'text-slate-800' : 'text-neutral-300'}`}>
-                {isDesignMode ? 'Design System Specs' : activeTab === 'support' ? 'Customer Support' : activeTab}
+              <span className="text-xs font-semibold capitalize text-neutral-300">
+                {activeTab === 'support' ? 'Customer Support' : activeTab === 'messages' ? 'Messages' : activeTab}
               </span>
               {activeTab === 'support' && supportUnreadCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-emerald-500 text-neutral-950 font-bold">
                   {supportUnreadCount} unread
                 </span>
               )}
+              {activeTab === 'messages' && messagesUnreadCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-emerald-500 text-neutral-950 font-bold">
+                  {messagesUnreadCount} unread
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
               <button
-                onClick={toggleTheme}
-                className={`p-1.5 rounded-lg border ${theme === 'light' ? 'bg-white border-slate-200 text-slate-600' : 'bg-neutral-900 border-neutral-800 text-neutral-400'}`}
-                title="Toggle Theme"
-              >
-                {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-sky-500" />}
-              </button>
-              <button
+                type="button"
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className={`p-1.5 rounded-lg border ${theme === 'light' ? 'bg-white border-slate-200 text-slate-600' : 'bg-neutral-900 border-neutral-800 text-neutral-400'}`}
+                className="p-1.5 rounded-lg border bg-neutral-900 border-neutral-800 text-neutral-400"
                 title="Open navigation"
+                aria-label="Open navigation"
+                aria-expanded={mobileMenuOpen}
               >
                 {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
               </button>
@@ -777,50 +1190,41 @@ const customer = await AuthService.getCurrentUser();
           </div>
 
           {mobileMenuOpen && (
-            <div className={`md:hidden ${isSupportWorkspace ? 'mb-2' : 'mb-6'} p-3 rounded-xl border grid grid-cols-2 gap-2 text-xs shrink-0 max-h-[65dvh] overflow-y-auto ${theme === 'light' ? 'bg-white border-slate-200' : 'bg-neutral-900 border-neutral-800'}`}>
+            <div className={`md:hidden ${isFullHeightWorkspace ? 'mb-2' : 'mb-6'} p-3 rounded-xl border grid grid-cols-2 gap-2 text-xs shrink-0 max-h-[65dvh] overflow-y-auto bg-neutral-900 border-neutral-800`}>
               {[
                 { id: 'dashboard', label: 'Dashboard' },
                 { id: 'accounts', label: 'Accounts' },
                 { id: 'transfers', label: 'Transfers' },
+                { id: 'messages', label: `Messages (${messagesUnreadCount})` },
                 { id: 'cards', label: 'Cards' },
                 { id: 'analytics', label: 'Analytics' },
                 { id: 'goals', label: 'Goals & Budgets' },
                 { id: 'bills', label: 'Bills' },
-                { id: 'statements', label: 'Statements' },
                 { id: 'security', label: 'Security' },
                 { id: 'support', label: `Support (${supportUnreadCount})` }
               ].map((tab) => (
                 <button
                   key={tab.id}
+                  type="button"
                   onClick={() => {
                     setActiveTab(tab.id as NavTab);
-                    setIsDesignMode(false);
                     setMobileMenuOpen(false);
                   }}
                   className={`p-2 rounded-lg text-left transition-colors flex items-center justify-between ${
-                    activeTab === tab.id && !isDesignMode
+                    activeTab === tab.id
                       ? 'bg-emerald-500/10 text-emerald-400 font-semibold'
-                      : theme === 'light'
-                        ? 'text-slate-600 hover:bg-slate-100'
-                        : 'text-neutral-400 hover:bg-neutral-800/50'
+                      : 'text-neutral-400 hover:bg-neutral-800/50'
                   }`}
                 >
                   <span>{tab.label}</span>
-                  {tab.id === 'support' && supportUnreadCount > 0 && (
+                  {((tab.id === 'support' && supportUnreadCount > 0) ||
+                    (tab.id === 'messages' && messagesUnreadCount > 0)) && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   )}
                 </button>
               ))}
               <button
-                onClick={() => {
-                  setIsDesignMode(true);
-                  setMobileMenuOpen(false);
-                }}
-                className="col-span-2 p-2 rounded-lg text-center bg-neutral-850 text-emerald-400 font-medium"
-              >
-                Design System & Spec Sheet
-              </button>
-              <button
+                type="button"
                 onClick={handleLogout}
                 className="col-span-2 p-2 rounded-lg text-center bg-red-500/10 hover:bg-red-500/20 text-red-400 font-medium border border-red-500/25 flex items-center justify-center gap-2"
               >
@@ -830,12 +1234,17 @@ const customer = await AuthService.getCurrentUser();
             </div>
           )}
 
-          {isDesignMode ? (
-            <DesignSpecView onReturnToApp={() => setIsDesignMode(false)} />
-          ) : (
-            <>
+          <>
              {activeTab === 'dashboard' && (
                 <div className="space-y-6">
+                  {pinReminderVisible && (
+                    <PinReminderBanner
+                      theme={theme}
+                      busy={pinReminderBusy}
+                      onSetPin={() => dismissPinReminderBanner(true)}
+                      onLater={() => dismissPinReminderBanner(false)}
+                    />
+                  )}
                   <DashboardView
                     accounts={accounts}
                     transactions={transactions}
@@ -846,6 +1255,7 @@ const customer = await AuthService.getCurrentUser();
                     onSelectTransaction={(tx) => setSelectedTransaction(tx)}
                     onNavigateTab={(tab) => setActiveTab(tab)}
                     onPayBillQuick={handlePayBill}
+                    theme={theme}
                   />
                 </div>
               )}
@@ -857,6 +1267,8 @@ const customer = await AuthService.getCurrentUser();
                   maskBalance={maskBalance}
                   currency={currency}
                   onOpenTransfer={() => setActiveTab('transfers')}
+                  selectedAccountId={activeAccountId}
+                  onSelectAccount={navigateToAccount}
                   onOpenNewVaultModal={() => setShowNewVaultModal(true)}
                   onSelectTransaction={(tx) => setSelectedTransaction(tx)}
                   theme={theme}
@@ -878,6 +1290,10 @@ const customer = await AuthService.getCurrentUser();
               {activeTab === 'cards' && (
                 <CardsView
                   cards={cards}
+                  capabilities={cardCapabilities}
+                  loading={cardsLoading}
+                  loadError={cardsError}
+                  onRetry={() => void loadCards()}
                   onUpdateCard={handleUpdateCard}
                   onIssueNewCard={handleIssueNewCard}
                   theme={theme}
@@ -885,21 +1301,11 @@ const customer = await AuthService.getCurrentUser();
               )}
 
               {activeTab === 'analytics' && (
-                <AnalyticsView
-                  transactions={transactions}
-                  budgets={budgets}
-                  currency={currency}
-                />
+                <AnalyticsView range={analyticsRange} onRangeChange={changeAnalyticsRange} />
               )}
 
               {activeTab === 'goals' && (
-                <SavingsBudgetsView
-                  goals={goals}
-                  budgets={budgets}
-                  currency={currency}
-                  onDepositToGoal={handleDepositToGoal}
-                  onCreateGoal={handleCreateGoal}
-                />
+                <SavingsBudgetsView />
               )}
 
               {activeTab === 'bills' && (
@@ -912,18 +1318,44 @@ const customer = await AuthService.getCurrentUser();
                 />
               )}
 
-              {activeTab === 'statements' && (
-                <StatementsView
-                  statements={statements}
-                  onSimulateDownload={(file) => showToast(`Downloaded ${file}`)}
+              {activeTab === 'security' && (
+                <SecurityView
+                  user={currentUser}
+                  onOpenProfile={() => {
+                    setProfileFocus(undefined);
+                    setShowProfileModal(true);
+                  }}
+                  sessions={sessions}
+                  onRevokeSession={handleRevokeSession}
+                  onPinConfigured={() => {
+                    setPinReminderVisible(false);
+                    showToast('Transaction PIN configured.');
+                  }}
                 />
               )}
 
-              {activeTab === 'security' && (
-                <SecurityView
-                  sessions={sessions}
-                  onRevokeSession={handleRevokeSession}
-                />
+              {activeTab === 'messages' && (
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <MessagesView
+                    currentUser={{
+                      id: currentUser.id,
+                      username: currentUser.username,
+                      name: currentUser.name || customerName || currentUser.email || 'WhalesVault Client',
+                      avatarUrl: currentUser.avatarUrl,
+                    }}
+                    conversations={directConversations}
+                    onConversationsChange={setDirectConversations}
+                    selectedConversationId={activeMessageThreadId}
+                    onSelectConversation={navigateToMessageThread}
+                    onSelectTransaction={(tx) => setSelectedTransaction(tx)}
+                    onRefreshInbox={refreshDirectInbox}
+                    onShowToast={showToast}
+                    inboxLoading={directInboxLoading}
+                    inboxError={directInboxError}
+                    inboxUnavailable={directInboxUnavailable}
+                    theme={theme}
+                  />
+                </div>
               )}
 
               {activeTab === 'support' && (
@@ -934,7 +1366,7 @@ const customer = await AuthService.getCurrentUser();
                     tickets={supportTickets}
                     currentCustomer={{
                       id: currentUser.id === 'usr-demo-alexander' ? USER_PROFILE.id : currentUser.id,
-                      name: currentUser.name,
+                      name: currentUser.name || customerName || currentUser.email || 'WhalesVault Client',
                       clientTier: currentUser.clientTier || USER_PROFILE.clientTier,
                       avatarUrl: currentUser.avatarUrl
                     }}
@@ -946,7 +1378,6 @@ const customer = await AuthService.getCurrentUser();
                 </div>
               )}
             </>
-          )}
         </main>
       </div>
 
@@ -966,11 +1397,18 @@ const customer = await AuthService.getCurrentUser();
       )}
 
       <CallOverlay manager={customerCallManager} theme={theme} />
+      <CallOverlay manager={messagesCallManager} theme={theme} />
 
       {showProfileModal && currentUser && (
         <UserProfileModal
           user={currentUser}
-          onClose={() => setShowProfileModal(false)}
+          focus={profileFocus}
+          onOpenSecurity={() => setActiveTab('security')}
+          onProfileSaved={(updates) => setCurrentUser((prev) => (prev ? { ...prev, ...updates } : prev))}
+          onClose={() => {
+            setShowProfileModal(false);
+            setProfileFocus(undefined);
+          }}
           onLogout={() => {
             setShowProfileModal(false);
             handleLogout();

@@ -219,6 +219,25 @@ export function normalizeBankingOverview(raw: any): OverviewAccountCard[] {
   ];
 }
 
+/**
+ * True only when GET /api/banking/overview holds real, verified data: both NGN products ACTIVE with a verified
+ * balance, and a registered USDC wallet address. NOT_PROVISIONED / PENDING / UNAVAILABLE / NOT_REGISTERED
+ * placeholders are never "usable", so they cannot complete the 100% readiness milestone.
+ * (Mirrors isOverviewUsable in the backend readinessRules.ts.)
+ */
+export function isBankingOverviewUsable(raw: any): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const ngnOk = (entry: any) =>
+    entry?.status === 'ACTIVE' && entry?.account != null && typeof entry?.balance?.amount === 'string';
+  const wallet = raw.usdcWallet;
+  const walletOk =
+    typeof wallet?.address === 'string' &&
+    wallet.address.length > 0 &&
+    wallet.status !== 'NOT_REGISTERED' &&
+    wallet.status !== 'NETWORK_MISMATCH';
+  return ngnOk(raw.current) && ngnOk(raw.savings) && walletOk;
+}
+
 export interface AccountsVaultAccount {
   id: 'current' | 'savings' | 'bills' | 'usd-wallet';
   backendId?: string;
@@ -553,6 +572,10 @@ export interface UsdcTransferStatus {
 }
 
 export class BankingService {
+  static async getUsdcNgnQuote(signal?: AbortSignal) {
+    return apiRequest<{ rate: number; quotedAt: string }>('/banking/rates/usdc-ngn', { signal });
+  }
+
   /**
    * GET /api/banking/overview
    * Retrieves the 4 dashboard summary cards (Current, Savings, Bills in NGN, and USD Wallet in USDC).
@@ -569,6 +592,42 @@ export class BankingService {
       success: false,
       error: toApiError(res.error),
     };
+  }
+
+  /**
+   * GET /api/banking/overview for the readiness 100% milestone. Succeeds only when the overview is usable
+   * (see isBankingOverviewUsable); otherwise reports which part is not ready so the step can be retried.
+   */
+  static async getReadyOverview(): Promise<{
+    success: boolean;
+    data?: OverviewAccountCard[];
+    error?: { code: string; message: string; status?: number };
+  }> {
+    const res = await apiRequest<any>('/banking/overview');
+    if (!res.success || !res.data) {
+      return { success: false, error: toApiError(res.error) };
+    }
+    if (!isBankingOverviewUsable(res.data)) {
+      return {
+        success: false,
+        error: {
+          code: 'OVERVIEW_NOT_READY',
+          message: 'Your accounts are still being set up. Please retry in a moment.',
+        },
+      };
+    }
+    return { success: true, data: normalizeBankingOverview(res.data) };
+  }
+
+  /**
+   * POST /api/readiness/retry { step: 'overview' } re-runs idempotent account provisioning on the server.
+   * Safe to call repeatedly or from several tabs.
+   */
+  static async retryOverviewProvisioning() {
+    return apiRequest<{ provisioningCompleted: boolean }>('/readiness/retry', {
+      method: 'POST',
+      body: { step: 'overview' },
+    });
   }
 
   /**
@@ -647,39 +706,47 @@ export class BankingService {
   }
 
   /**
-   * GET /api/banking/dashboard
-   * Consolidated data fetching endpoint from the backend.
+   * Customer dashboard data from routes that exist on the backend.
+   *
+   * The previous implementation called GET /api/banking/dashboard (not served by the backend) and silently fell
+   * back to demo mock data. Accounts now come from GET /api/banking/overview. Transactions are read by the
+   * dashboard from GET /api/banking/transactions. Cards, bills, goals, beneficiaries and sessions are returned
+   * only when a real route supplies them; they are never filled with mock data here.
    */
-  static async getDashboard() {
-    const res = await apiRequest<{
+  static async getDashboard(): Promise<{
+    success: boolean;
+    data?: {
       accounts: BankAccount[];
-      transactions: Transaction[];
-      beneficiaries: Beneficiary[];
-      cards: PaymentCard[];
-      bills: BillPayment[];
-      goals: SavingsGoal[];
-      sessions: UserSession[];
-      profile: any;
-    }>('/banking/dashboard');
-
-    if (res.success && res.data) {
-      return res;
+      transactions?: Transaction[];
+      beneficiaries?: Beneficiary[];
+      cards?: PaymentCard[];
+      bills?: BillPayment[];
+      goals?: SavingsGoal[];
+      sessions?: UserSession[];
+    };
+    error?: { code: string; message: string; status?: number };
+  }> {
+    const overview: { success: boolean; data?: OverviewAccountCard[]; error?: any } = await BankingService.getOverview();
+    if (!overview.success || !overview.data) {
+      return { success: false, error: overview.error };
     }
 
-    // Graceful fallback to isolated mockData if separate backend is not yet running
-    return {
-      success: true,
-      data: {
-        accounts: INITIAL_ACCOUNTS,
-        transactions: INITIAL_TRANSACTIONS,
-        beneficiaries: INITIAL_BENEFICIARIES,
-        cards: INITIAL_CARDS,
-        bills: INITIAL_BILLS,
-        goals: INITIAL_SAVINGS_GOALS,
-        sessions: INITIAL_SESSIONS,
-        profile: USER_PROFILE
-      }
-    };
+    const accounts: BankAccount[] = overview.data.map((card) => ({
+      id: card.backendId ?? card.id,
+      name: card.name,
+      type: card.id === 'savings' ? 'savings' : card.isWallet ? 'multicurrency' : 'checking',
+      accountNumber: card.accountNumber ?? '',
+      routingNumber: '',
+      balance: card.balance,
+      availableBalance: card.availableBalance ?? card.balance,
+      currency: card.currency as CurrencyCode,
+      interestRate: card.interestRate,
+      colorTheme: card.isWallet ? 'emerald' : card.id === 'savings' ? 'zinc' : 'blue',
+      walletAddress: card.walletAddress,
+      isWalletProvisioned: Boolean(card.isWallet && card.walletAddress),
+    }));
+
+    return { success: true, data: { accounts } };
   }
 
   /**
@@ -859,10 +926,9 @@ export class BankingService {
   /**
    * GET /api/banking/cards
    */
+  /** Cards moved to CardsService (GET /api/cards). The old mock-backed method was removed. */
   static async getCards() {
-    const res = await apiRequest<PaymentCard[]>('/banking/cards');
-    if (res.success && res.data) return res;
-    return { success: true, data: INITIAL_CARDS };
+    return apiRequest<PaymentCard[]>('/cards');
   }
 
   /**

@@ -1,0 +1,3 @@
+{
+  "compilerOptions": { "skipLibCheck": true, "baseUrl": ".", "paths": { "ably": ["./src/tests/stubs/ably.ts"] } }
+}

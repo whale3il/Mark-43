@@ -113,20 +113,20 @@ export interface BankNotification {
   message: string;
   timestamp: string;
   read: boolean;
-  type: 'security' | 'transaction' | 'yield' | 'system';
-}
-
-export interface BankStatement {
-  id: string;
-  month: string;
-  year: number;
-  accountName: string;
-  startingBalance: number;
-  closingBalance: number;
-  totalInflow: number;
-  totalOutflow: number;
-  fileName: string;
-  fileSize: string;
+  type:
+    | 'security'
+    | 'transaction'
+    | 'yield'
+    | 'system'
+    | 'welcome_credit'
+    | 'incoming_money'
+    | 'support_reply';
+  /** ISO time of the underlying event (GET /api/notifications). */
+  createdAt?: string;
+  sourceType?: string | null;
+  sourceId?: string | null;
+  /** Support conversation id for support replies. */
+  contextId?: string | null;
 }
 
 export interface UserSession {

@@ -25,9 +25,6 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
         const response = await AuthService.googleSignIn(token);
 
         if (response.success && response.data) {
-          if (response.token) {
-            localStorage.setItem('whales_token', response.token);
-          }
           onSuccess(response.data);
         } else {
           setErrorMsg(response.error || 'Google Authentication failed.');

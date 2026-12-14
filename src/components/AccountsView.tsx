@@ -14,6 +14,9 @@ import {
 } from '../services/bankingService';
 
 interface AccountsViewProps {
+  /** Controlled selection from the URL (/accounts/:accountId). Falls back to local state when not provided. */
+  selectedAccountId?: string | null;
+  onSelectAccount?: (accountId: string) => void;
   accounts: BankAccount[];
   transactions: Transaction[];
   maskBalance: boolean;
@@ -81,14 +84,21 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   onOpenTransfer,
   onOpenNewVaultModal,
   onSelectTransaction,
+  selectedAccountId: controlledAccountId,
+  onSelectAccount,
   theme = 'dark'
 }) => {
   const isLight = theme === 'light';
   const [vaultAccounts, setVaultAccounts] = useState<AccountsVaultAccount[]>(
     INITIAL_ACCOUNTS_PLACEHOLDERS
   );
-  const [selectedAccountId, setSelectedAccountId] =
+  const [localAccountId, setLocalAccountId] =
     useState<AccountsVaultAccount['id']>('current');
+  const selectedAccountId = (controlledAccountId ?? localAccountId) as AccountsVaultAccount['id'];
+  const setSelectedAccountId = (id: AccountsVaultAccount['id']) => {
+    setLocalAccountId(id);
+    onSelectAccount?.(id);
+  };
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);

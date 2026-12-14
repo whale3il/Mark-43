@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { clearPendingTransfer, loadPendingTransfer, savePendingTransfer } from '../utils/pendingTransfer';
 import {
   ArrowRight,
   ShieldCheck,
@@ -859,6 +860,50 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
       setIsCheckingStatus(false);
     }
   };
+
+  // Refresh recovery. While a transfer is awaiting settlement its (non-secret) identifiers are kept for this tab, and on
+  // load they restore the "pending" screen. That screen only CHECKS STATUS by the existing requestId / operationId; it
+  // never resubmits, and no PIN, token or signature is ever stored.
+  const restoredPendingRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (restoredPendingRef.current || typeof window === 'undefined') return;
+    restoredPendingRef.current = true;
+    const saved = loadPendingTransfer(window.sessionStorage, customerId);
+    if (!saved) return;
+    setRequestId(saved.requestId);
+    setSourceAccountId(saved.sourceAccountId as AccountId);
+    setDestinationMode(saved.destinationMode);
+    if (saved.internalDestId) setSelectedInternalDestId(saved.internalDestId as 'current' | 'savings' | 'bills');
+    setExternalAccountNumber(saved.externalAccountNumber);
+    setRecipientWalletAddress(saved.recipientWalletAddress);
+    setAmountInput(saved.amount);
+    if (saved.kind === 'USDC') {
+      setPreparedWalletData({ operationId: saved.operationId, transactionHash: saved.transactionHash, requestId: saved.requestId });
+    } else {
+      setNgnSuccessData({ status: 'UNCERTAIN', reference: saved.requestId });
+    }
+    setStep('pending');
+  }, [customerId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !restoredPendingRef.current) return;
+    if (step === 'pending') {
+      savePendingTransfer(window.sessionStorage, customerId, {
+        kind: isWalletSource ? 'USDC' : 'NGN',
+        requestId,
+        sourceAccountId,
+        destinationMode,
+        internalDestId: selectedInternalDestId,
+        externalAccountNumber,
+        recipientWalletAddress,
+        amount: amountInput.trim(),
+        operationId: preparedWalletData?.operationId ? String(preparedWalletData.operationId) : undefined,
+        transactionHash: preparedWalletData?.transactionHash ? String(preparedWalletData.transactionHash) : undefined,
+      });
+    } else if (step === 'success' || step === 'failed') {
+      clearPendingTransfer(window.sessionStorage, customerId);
+    }
+  }, [step, requestId, preparedWalletData?.operationId, preparedWalletData?.transactionHash]);
 
   // Keep the latest closure available to the polling timer.
   const refreshStatusRef = useRef(refreshPendingStatus);

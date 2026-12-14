@@ -94,6 +94,8 @@ export async function apiRequest<T = any>(
         error: {
           code:
             result?.error?.code ||
+            // WhalesVault routes return { success:false, error:"message", code:"MACHINE_CODE" }.
+            (typeof result?.code === 'string' ? result.code : undefined) ||
             `HTTP_${response.status}`,
 
           message:

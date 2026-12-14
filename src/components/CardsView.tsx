@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { CardAction, CardCapabilities } from '../services/cardsService';
 import {
   CreditCard,
   Lock,
@@ -23,14 +24,28 @@ interface CardsViewProps {
   onUpdateCard: (updatedCard: PaymentCard) => void;
   onIssueNewCard: (card: PaymentCard) => void;
   theme?: 'dark' | 'light';
+  /** From GET /api/cards. An action is usable only when capabilities.actions[name].available is true. */
+  capabilities?: CardCapabilities | null;
+  loading?: boolean;
+  loadError?: string | null;
+  onRetry?: () => void;
 }
 
 export const CardsView: React.FC<CardsViewProps> = ({
   cards,
   onUpdateCard,
   onIssueNewCard,
-  theme = 'dark'
+  theme = 'dark',
+  capabilities = null,
+  loading = false,
+  loadError = null,
+  onRetry
 }) => {
+  // Everything is unavailable until the backend says otherwise (no issuer is connected today).
+  const can = (action: CardAction) => capabilities?.actions?.[action]?.available === true;
+  const unavailableTitle = (action: CardAction) =>
+    can(action) ? undefined : capabilities?.actions?.[action]?.reason || 'Unavailable: card provider not connected';
+  const providerMissing = capabilities !== null && (Object.values(capabilities.actions) as { available: boolean }[]).every((a) => !a.available);
   const isLight = theme === 'light';
   const [selectedCardId, setSelectedCardId] = useState<string>(cards[0]?.id || '');
   const [isFlipped, setIsFlipped] = useState(false);
@@ -101,8 +116,47 @@ export const CardsView: React.FC<CardsViewProps> = ({
     setShowNewCardModal(false);
   };
 
+  if (!currentCard) {
+    return (
+      <div className="space-y-6 max-w-7xl mx-auto pb-12">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-neutral-100 font-sans">Cards & Biometric Controls</h1>
+        </div>
+        <div className="rounded-2xl border border-neutral-800 bg-neutral-900/50 p-8 text-center space-y-3">
+          {loading ? (
+            <p role="status" className="text-xs text-neutral-400">Loading your cards…</p>
+          ) : loadError ? (
+            <>
+              <p role="alert" className="text-xs text-amber-400">{loadError}</p>
+              {onRetry && (
+                <button type="button" onClick={onRetry} className="px-3 py-1.5 rounded-lg bg-emerald-500 text-neutral-950 text-xs font-semibold">
+                  Retry
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-semibold text-neutral-200">No cards yet</p>
+              <p className="text-xs text-neutral-400">
+                {providerMissing
+                  ? 'Card issuing is not available yet: a card-issuing provider has not been connected to WhalesVault.'
+                  : 'You have no cards on this account.'}
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {providerMissing && (
+        <div role="note" className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+          Card controls are shown for reference only. Freezing, limits, reveal and issuing need a connected card-issuing
+          provider, which is not set up yet, so these actions are disabled and nothing on your card changes.
+        </div>
+      )}
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -116,7 +170,9 @@ export const CardsView: React.FC<CardsViewProps> = ({
 
         <button
           onClick={() => setShowNewCardModal(true)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500 text-neutral-950 font-semibold text-xs hover:bg-emerald-400 transition-colors shadow-sm"
+          disabled={!can('issue')}
+          title={unavailableTitle('issue')}
+          className="disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500 text-neutral-950 font-semibold text-xs hover:bg-emerald-400 transition-colors shadow-sm"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>Issue Virtual Card</span>
@@ -201,7 +257,7 @@ export const CardsView: React.FC<CardsViewProps> = ({
                 {/* Card Number */}
                 <div>
                   <div className="text-base sm:text-lg font-mono tracking-widest text-white tabular-nums">
-                    {showFullNumber ? currentCard.fullNumberRevealed : currentCard.fullNumberMasked}
+                    {showFullNumber && currentCard.fullNumberRevealed ? currentCard.fullNumberRevealed : currentCard.fullNumberMasked}
                   </div>
 
                   <div className="mt-3 flex items-center justify-between text-[11px] font-mono text-neutral-300 uppercase">
@@ -230,7 +286,7 @@ export const CardsView: React.FC<CardsViewProps> = ({
                       Authorized Signature · Not Transferable
                     </div>
                     <div className="bg-neutral-200 text-neutral-950 font-mono font-bold text-xs px-2 py-1 rounded">
-                      CVV: {currentCard.cvv}
+                      CVV: {currentCard.cvv ? currentCard.cvv : '•••'}
                     </div>
                   </div>
                   <div className="text-[9px] text-neutral-500 leading-tight">
@@ -239,7 +295,7 @@ export const CardsView: React.FC<CardsViewProps> = ({
                 </div>
 
                 <div className="px-6 flex justify-between items-center text-[10px] font-mono text-neutral-400">
-                  <span>Billing Zip: {currentCard.billingZip}</span>
+                  <span>{currentCard.billingZip ? `Billing Zip: ${currentCard.billingZip}` : ''}</span>
                   <span className="text-emerald-400 uppercase">Aureus Sovereign</span>
                 </div>
               </div>
@@ -258,7 +314,9 @@ export const CardsView: React.FC<CardsViewProps> = ({
 
             <button
               onClick={() => setShowFullNumber(!showFullNumber)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-neutral-300 hover:text-white transition-colors"
+              disabled={!can('reveal')}
+              title={unavailableTitle('reveal')}
+              className="disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-neutral-300 hover:text-white transition-colors"
             >
               {showFullNumber ? <EyeOff className="w-3.5 h-3.5 text-amber-400" /> : <Eye className="w-3.5 h-3.5" />}
               <span>{showFullNumber ? 'Hide PAN' : 'Show 16-Digit PAN'}</span>
@@ -266,7 +324,9 @@ export const CardsView: React.FC<CardsViewProps> = ({
 
             <button
               onClick={() => setShowPinModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-neutral-300 hover:text-white transition-colors"
+              disabled={!can('viewPin')}
+              title={unavailableTitle('viewPin')}
+              className="disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-neutral-300 hover:text-white transition-colors"
             >
               <Lock className="w-3.5 h-3.5 text-neutral-400" />
               <span>Reveal PIN</span>
@@ -296,6 +356,8 @@ export const CardsView: React.FC<CardsViewProps> = ({
               </div>
               <button
                 onClick={handleToggleFreeze}
+                disabled={!can('freeze')}
+                title={unavailableTitle('freeze')}
                 className={`w-11 h-6 rounded-full transition-colors relative ${
                   currentCard.isFrozen ? 'bg-sky-500' : 'bg-neutral-800'
                 }`}
@@ -321,6 +383,8 @@ export const CardsView: React.FC<CardsViewProps> = ({
               </div>
               <button
                 onClick={handleToggleOnline}
+                disabled={!can('controls')}
+                title={unavailableTitle('controls')}
                 className={`w-11 h-6 rounded-full transition-colors relative ${
                   currentCard.onlinePaymentsEnabled ? 'bg-emerald-500' : 'bg-neutral-800'
                 }`}
@@ -347,6 +411,8 @@ export const CardsView: React.FC<CardsViewProps> = ({
                 </div>
                 <button
                   onClick={handleToggleContactless}
+                disabled={!can('controls')}
+                title={unavailableTitle('controls')}
                   className={`w-11 h-6 rounded-full transition-colors relative ${
                     currentCard.contactlessEnabled ? 'bg-emerald-500' : 'bg-neutral-800'
                   }`}
@@ -376,6 +442,8 @@ export const CardsView: React.FC<CardsViewProps> = ({
               max="150000"
               step="5000"
               value={currentCard.monthlyLimit}
+              disabled={!can('limits')}
+              title={unavailableTitle('limits')}
               onChange={(e) => handleLimitChange(Number(e.target.value))}
               className="w-full accent-emerald-500 cursor-pointer"
             />

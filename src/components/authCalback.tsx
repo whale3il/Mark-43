@@ -24,10 +24,8 @@ export default function AuthCallback() {
           throw new Error("Google authentication session not found.");
         }
 
-        const token = data.session.access_token;
-
-        localStorage.setItem("whales_token", token);
-
+        // No token is written to browser storage. The backend issues its own HTTP-only cookie session
+        // after POST /api/auth/google/sync, which App.tsx performs for the /auth/callback route.
         // Next: synchronize this Supabase user with Prisma.
         // Do not grant access to protected banking pages until
         // backend synchronization and authorization succeed.
